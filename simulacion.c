@@ -122,6 +122,33 @@ static void mostrar_estado_disco(const Simulacion *s) {
     disco_mostrar_mapa(&s->disco);
 }
 
+// Registra la fragmentacion externa en el archivo CSV
+static void registrar_fragmentacion(
+    Simulacion *s,
+    int segundo,
+    const char *evento
+) {
+    if (s->csv_fragmentacion == NULL) {
+        return;
+    }
+
+    EstadoHuecos h;
+    disco_huecos(&s->disco, &h);
+
+    fprintf(
+        s->csv_fragmentacion,
+        "%d,%s,%u,%u,%u,%.2f\n",
+        segundo,
+        evento,
+        (unsigned)h.libres,
+        (unsigned)h.huecos,
+        (unsigned)h.mayor_hueco,
+        h.fragmentacion
+    );
+
+    fflush(s->csv_fragmentacion);
+}
+
 
 // Eventos. Se ejecutan con el mutex tomado.
 
@@ -159,12 +186,14 @@ static void evento_crear(Simulacion *s, int segundo, unsigned int *seed) {
         fputs("          bloques: ", stdout);
         mostrar_bloques(m, &s->disco, &a);
         mostrar_estado_disco(s);
+        registrar_fragmentacion(s, segundo, "crear");
         return;
     }
 
     // el archivo no cabe: se registra el motivo y termina la simulacion
     s->rechazado = a;
     disco_huecos(&s->disco, &s->huecos_fin);
+    registrar_fragmentacion(s, segundo, "rechazo");
     uint32_t necesarios = a.bloques_datos + a.bloques_indice;
 
     if (r == SIN_HUECO_CONTIGUO) {
@@ -205,6 +234,7 @@ static void evento_eliminar(Simulacion *s, int segundo, unsigned int *seed) {
     quitar_archivo(s, i);
     s->eliminados++;
     mostrar_estado_disco(s);
+    registrar_fragmentacion(s, segundo, "eliminar");
 }
 
 static void evento_acceder(Simulacion *s, int segundo, unsigned int *seed) {
@@ -398,6 +428,22 @@ bool simulacion_ejecutar(Simulacion *s) {
 
     clock_gettime(CLOCK_MONOTONIC, &s->inicio);
 
+
+    // Crear archivo CSV
+s->csv_fragmentacion = fopen("fragmentacion.csv", "w");
+
+if (s->csv_fragmentacion != NULL) {
+    fprintf(
+        s->csv_fragmentacion,
+        "segundo,evento,bloques_libres,cantidad_huecos,"
+        "mayor_hueco,fragmentacion_externa\n"
+    );
+
+    fflush(s->csv_fragmentacion);
+} else {
+    fprintf(stderr, "aviso: no se pudo crear fragmentacion.csv\n");
+}
+
     pthread_t senal;
     bool hay_senales = pthread_create(&senal, NULL, hilo_senales, s) == 0;
     if (!hay_senales) {
@@ -431,6 +477,11 @@ bool simulacion_ejecutar(Simulacion *s) {
     if (hay_senales) {
         pthread_cancel(senal);
         pthread_join(senal, NULL);
+    }
+
+    if (s->csv_fragmentacion != NULL) {
+        fclose(s->csv_fragmentacion);
+        s->csv_fragmentacion = NULL;
     }
 
     return s->razon != FIN_ERROR;
@@ -512,4 +563,8 @@ void simulacion_destruir(Simulacion *s) {
     free(s->archivos);
     s->archivos = NULL;
     disco_destruir(&s->disco);
+    if (s->csv_fragmentacion != NULL) {
+        fclose(s->csv_fragmentacion);
+        s->csv_fragmentacion = NULL;
+    }
 }

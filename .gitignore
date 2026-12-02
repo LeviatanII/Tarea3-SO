@@ -1,3 +1,4 @@
 # Ejecutable y objetos
 /simulador
 *.o
+fragmentacion.csv
