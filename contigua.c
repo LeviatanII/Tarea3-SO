@@ -40,6 +40,19 @@ void contigua_liberar(Disco *disco, const Archivo *archivo) {
     }
 }
 
+void contigua_localizar(const Disco *disco, const Archivo *archivo, Acceso *acceso) {
+    (void)disco;
+
+    // el bloque se calcula directamente desde el inicio del tramo, sin leer otros
+    // bloques: solo se lee el bloque de datos
+    acceso->bloque_fisico = archivo->primer_bloque + (uint32_t)acceso->bloque_logico;
+    acceso->accesos = 1;
+
+    printf("          recorrido: inicio %u + bloque logico %llu = bloque %u "
+           "(calculo directo)\n", (unsigned)archivo->primer_bloque,
+           (unsigned long long)acceso->bloque_logico, (unsigned)acceso->bloque_fisico);
+}
+
 void contigua_mostrar(const Disco *disco, const Archivo *archivo) {
     (void)disco;
 

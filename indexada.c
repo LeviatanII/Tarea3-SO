@@ -96,6 +96,29 @@ void indexada_liberar(Disco *disco, const Archivo *archivo) {
     }
 }
 
+void indexada_localizar(const Disco *disco, const Archivo *archivo, Acceso *acceso) {
+    // el bloque logico indica en que bloque indice y en que entrada esta el puntero
+    uint64_t por_indice = datos_por_indice(disco->bytes_bloque);
+    uint64_t numero_indice = acceso->bloque_logico / por_indice;
+    uint32_t entrada = (uint32_t)(acceso->bloque_logico % por_indice);
+
+    // se lee el primer bloque indice y, si hace falta, se siguen los enlaces
+    fputs("          recorrido: ", stdout);
+    uint32_t bloque_indice = archivo->primer_bloque;
+    printf("indice %u", (unsigned)bloque_indice);
+    acceso->accesos = 1;
+    for (uint64_t j = 0; j < numero_indice; j++) {
+        bloque_indice = disco->indice[bloque_indice]->siguiente;
+        printf(" -> indice %u", (unsigned)bloque_indice);
+        acceso->accesos++;
+    }
+
+    // con el puntero de la entrada se lee el bloque de datos
+    acceso->bloque_fisico = disco->indice[bloque_indice]->datos[entrada];
+    acceso->accesos++;
+    printf(" [entrada %u] -> datos %u\n", (unsigned)entrada, (unsigned)acceso->bloque_fisico);
+}
+
 void indexada_mostrar(const Disco *disco, const Archivo *archivo) {
     // recorre los bloques indice del archivo siguiendo el enlace de la ultima entrada
     uint32_t bloque_indice = archivo->primer_bloque;

@@ -39,6 +39,27 @@ void enlazada_liberar(Disco *disco, const Archivo *archivo) {
     }
 }
 
+void enlazada_localizar(const Disco *disco, const Archivo *archivo, Acceso *acceso) {
+    // hay que leer cada bloque de la cadena para conocer el puntero al siguiente,
+    // desde el primero hasta el bloque logico pedido
+    Secuencia s;
+    secuencia_iniciar(&s, " -> ");
+    fputs("          recorrido: ", stdout);
+
+    uint32_t bloque = archivo->primer_bloque;
+    secuencia_agregar(&s, bloque);
+    acceso->accesos = 1;
+    for (uint64_t i = 0; i < acceso->bloque_logico; i++) {
+        bloque = disco->siguiente[bloque];
+        secuencia_agregar(&s, bloque);
+        acceso->accesos++;
+    }
+    secuencia_terminar(&s);
+    puts(" (siguiendo los punteros desde el primer bloque)");
+
+    acceso->bloque_fisico = bloque;
+}
+
 void enlazada_mostrar(const Disco *disco, const Archivo *archivo) {
     // sigue los punteros desde el primer bloque hasta la marca de fin
     Secuencia s;

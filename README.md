@@ -12,7 +12,7 @@ Los bloques se numeran desde cero. Para cada bloque el disco registra si está l
 
 En la asignación contigua, el programa busca el primer tramo de bloques libres consecutivos donde quepa el archivo. En la asignación enlazada, ocupa los primeros bloques libres que encuentra y registra en cada uno el puntero al siguiente bloque de la cadena. En la asignación indexada, cada archivo tiene uno o más bloques índice con los punteros a sus bloques de datos.
 
-La simulación ocurre en tiempo real. Cada dos segundos se crea un archivo de tamaño aleatorio dentro del rango ingresado y se muestra dónde quedó guardado. A partir de los 30 segundos, cada cinco segundos se elimina un archivo elegido al azar y sus bloques quedan libres. La simulación termina cuando un archivo nuevo no cabe en el disco, o cuando el usuario presiona Ctrl+C. Al terminar se muestra un resumen con la tabla de archivos que quedaron en el disco.
+La simulación ocurre en tiempo real. Cada dos segundos se crea un archivo de tamaño aleatorio dentro del rango ingresado y se muestra dónde quedó guardado. A partir de los 30 segundos, cada cinco segundos se elimina un archivo elegido al azar y sus bloques quedan libres. También cada cinco segundos se accede a una posición lógica al azar de un archivo al azar: el programa localiza el bloque que la contiene según el mecanismo y muestra su ubicación física y la cantidad de accesos a disco necesarios para encontrarlo. La simulación termina cuando un archivo nuevo no cabe en el disco, o cuando el usuario presiona Ctrl+C. Al terminar se muestra un resumen con la tabla de archivos que quedaron en el disco.
 
 ## Compilación
 
@@ -23,8 +23,6 @@ gcc -Wall -Wextra -std=c17 main.c config.c disco.c asignacion.c contigua.c enlaz
 ```
 
 El código compila sin advertencias con estas opciones.
-
-Para hacer pruebas rápidas se puede acortar la duración real de cada segundo de la simulación con la macro `MS_POR_SEGUNDO`, que por defecto vale 1000. Por ejemplo, con `-DMS_POR_SEGUNDO=10` cada segundo simulado dura 10 ms, pero los tiempos que se muestran siguen siendo los de la simulación. La entrega se compila sin esta opción.
 
 ## Ejecución
 
@@ -120,6 +118,7 @@ indice 0 -> datos 1..255 | indice 256 -> datos 257..301
 La simulación se implementa con hilos POSIX que comparten la estructura `Simulacion`. Esta contiene la configuración, el disco, la tabla de archivos (el directorio), los contadores y las primitivas de sincronización.
 
 - El **hilo creador** crea un archivo en `t = 0` y luego cada `INTERVALO_CREACION` segundos (2 s). El tamaño se elige al azar entre el mínimo y el máximo con `rand_r()`, usando la semilla de la configuración.
+- El **hilo accesor** comienza en `t = 30 s` y luego accede a una posición lógica cada `INTERVALO_ACCESO` segundos (5 s), con su propia semilla (`seed + 2`).
 - El **hilo eliminador** comienza en `t = INICIO_PERIODICOS` (30 s) y luego elimina un archivo cada `INTERVALO_ELIMINACION` segundos (5 s). El archivo se elige al azar entre los que existen en el disco, con una semilla propia (`seed + 1`). Si en ese momento no hay archivos, lo informa y espera al siguiente evento.
 - El **hilo de señales** espera Ctrl+C y termina la simulación de forma ordenada.
 
@@ -135,7 +134,7 @@ Como el instante se calcula desde el inicio de la simulación y no desde el even
 
 Cuando la simulación termina, `pthread_cond_broadcast()` despierta de inmediato a todos los hilos, sin esperar a que se cumpla su próximo evento. La espera se repite en un ciclo para tolerar despertares espurios.
 
-Como el hilo creador y el hilo eliminador son independientes, en los segundos que coinciden (30, 40, 50, ...) ambos eventos ocurren en el mismo segundo y el orden entre ellos lo decide el planificador. Cada evento se ejecuta completo con el mutex tomado, así que el resultado siempre es consistente.
+Como los hilos son independientes, en los segundos que coinciden (30, 35, 40, ...) varios eventos ocurren en el mismo segundo y el orden entre ellos lo decide el planificador. Cada evento se ejecuta completo con el mutex tomado, así que el resultado siempre es consistente.
 
 ### Eliminación de archivos
 
@@ -148,6 +147,29 @@ Para eliminar un archivo, el programa primero muestra sus bloques y luego los li
 Después, el archivo se quita de la tabla de archivos y los archivos siguientes se desplazan una posición, de modo que la tabla se mantiene ordenada por número de archivo.
 
 Las eliminaciones son las que generan huecos en el disco. En la contigua, estos huecos pueden ser más chicos que los archivos nuevos y producir fragmentación externa. En la enlazada y la indexada, los bloques liberados se reutilizan aunque no sean consecutivos, por lo que un mismo archivo puede quedar repartido, por ejemplo `cadena 5..6 -> 47..48 -> fin`.
+
+### Acceso a una posición lógica
+
+En cada acceso se elige un archivo al azar y una posición lógica al azar dentro de él, es decir, un byte entre `0` y el tamaño del archivo menos 1. Como un archivo puede medir más de 2 GB, la posición se obtiene combinando dos llamadas a `rand_r()`.
+
+La posición se traduce primero a un bloque lógico y a un desplazamiento dentro de ese bloque:
+
+```text
+bloque logico  = posicion / bytes de datos por bloque
+desplazamiento = posicion % bytes de datos por bloque
+```
+
+En la contigua y la indexada cada bloque guarda tantos bytes de datos como su tamaño. En la enlazada guarda 4 bytes menos, porque el final del bloque contiene el puntero al siguiente.
+
+Luego se localiza el bloque físico según el mecanismo, recorriendo las mismas estructuras que usa el disco simulado. Se considera que ningún bloque está en memoria, por lo que cada bloque que se lee cuenta como un acceso a disco.
+
+- **Contigua:** el bloque físico se calcula directamente como `inicio del tramo + bloque logico`. Solo se lee el bloque de datos: **1 acceso**.
+- **Enlazada:** el puntero al siguiente bloque está dentro de cada bloque, así que hay que leer la cadena desde el primer bloque hasta llegar al bloque lógico pedido. Para el bloque lógico `k` se leen `k + 1` bloques: **k + 1 accesos**.
+- **Indexada:** con `p` punteros a datos por bloque índice, el puntero buscado está en el bloque índice número `k / p` del archivo, en la entrada `k % p`. Se lee el primer bloque índice, se siguen los enlaces hasta el bloque índice correcto y luego se lee el bloque de datos: **k / p + 2 accesos**. Si el archivo tiene un solo bloque índice, son siempre 2 accesos.
+
+Finalmente se calcula la ubicación física como el byte del disco `bloque fisico * tamaño del bloque + desplazamiento`, ya que los datos de cada bloque comienzan al inicio del bloque.
+
+Cada acceso suma su cantidad de bloques leídos a los contadores de la simulación, con los que se calcula el promedio y el máximo de accesos.
 
 ### Término de la simulación
 
@@ -204,6 +226,10 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `calcular_necesidad()` calcula por separado los bloques de datos y los bloques índice que necesita un archivo.
 - `bloques_necesarios()` calcula el total de bloques que ocupa un archivo según el mecanismo.
 - `asignar_archivo()` calcula los bloques del archivo y llama a la función de asignación del mecanismo elegido.
+- `localizar_posicion()` calcula el bloque lógico y el desplazamiento de una posición, llama a la función de localización del mecanismo elegido y calcula la dirección física.
+- `contigua_localizar()` calcula el bloque físico desde el inicio del tramo con un solo acceso.
+- `enlazada_localizar()` sigue los punteros de la cadena hasta el bloque lógico pedido y cuenta cada bloque leído.
+- `indexada_localizar()` sigue los enlaces entre bloques índice hasta el que contiene la entrada buscada y lee el bloque de datos al que apunta.
 - `mostrar_bloques()` llama a la función que muestra los bloques de un archivo según el mecanismo.
 - `secuencia_iniciar()`, `secuencia_agregar()` y `secuencia_terminar()` imprimen una lista de bloques y agrupan los consecutivos con la forma `inicio..fin`. Por ejemplo, `0..3 -> 7 -> fin` representa la cadena `0 -> 1 -> 2 -> 3 -> 7 -> fin`.
 - `contigua_asignar()` busca el primer tramo libre donde cabe el archivo (primer ajuste) y ocupa sus bloques. Si hay suficientes bloques libres pero ningún tramo alcanza, informa que falta un hueco contiguo.
@@ -229,6 +255,9 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `quitar_archivo()` quita un archivo de la tabla y desplaza los siguientes para mantener el orden.
 - `evento_eliminar()` elige un archivo al azar, muestra sus bloques, los libera y lo quita de la tabla.
 - `hilo_eliminador()` elimina un archivo cada 5 segundos a partir de los 30 segundos.
+- `aleatorio_hasta()` entrega un entero aleatorio de 62 bits menor que un límite.
+- `evento_acceder()` elige un archivo y una posición lógica al azar, la localiza, muestra la ubicación física y los accesos, y actualiza los contadores.
+- `hilo_accesor()` accede a una posición lógica cada 5 segundos a partir de los 30 segundos.
 - `evento_crear()` elige el tamaño del archivo, lo asigna y lo agrega a la tabla. Si no cabe, informa el motivo y termina la simulación.
 - `hilo_creador()` crea un archivo cada 2 segundos.
 - `hilo_senales()` espera Ctrl+C con `sigwait()` y termina la simulación.
@@ -264,17 +293,35 @@ Los bloques de cada archivo se muestran según la información que guarda su mec
         0 ABBQ..DDEEEE....GGGGHHHHIJJJKLLMMMNNNNOOOPPPPRRRR...............
 ```
 
+`ACCESO` indica un acceso a una posición lógica: el archivo, la posición, el bloque lógico y el desplazamiento, el recorrido realizado para encontrar el bloque, su ubicación física y la cantidad de accesos a disco. El recorrido muestra los bloques leídos según el mecanismo:
+
+```text
+[t= 30s] ACCESO archivo 5 (E), posicion logica 124501 (de 0 a 177151)
+          bloque logico 122, desplazamiento 61 (1020 bytes de datos por bloque)
+          recorrido: 643..765 (siguiendo los punteros desde el primer bloque)
+          ubicacion fisica: bloque 765, byte 783421 del disco
+          accesos a disco: 123
+```
+
+En la contigua el recorrido es, por ejemplo, `inicio 637 + bloque logico 121 = bloque 758 (calculo directo)`, y en la indexada `indice 6123 -> indice 6379 -> indice 6635 [entrada 92] -> datos 6728`.
+
 `Ctrl+C recibido` indica que el usuario interrumpió la simulación.
 
-Al terminar se muestra el motivo de término, la duración, el archivo que no cupo (si corresponde), la cantidad de archivos creados, eliminados y en disco, la tabla de archivos con los bloques de cada uno (hasta 40 archivos) y el mapa final.
+Al terminar se muestra el motivo de término, la duración, el archivo que no cupo (si corresponde), la cantidad de archivos creados, eliminados y en disco, la cantidad de accesos con su promedio y máximo de bloques leídos, la tabla de archivos con los bloques de cada uno (hasta 40 archivos) y el mapa final.
 
 ## Pruebas de ejecución
 
-Las pruebas de la simulación se hicieron con la semilla 42, un disco de 1 MB, bloques de 16 KB y archivos de 8 a 64 KB. Para repetirlas rápido se compiló una copia con `-DMS_POR_SEGUNDO=100`. Como en los segundos 30, 40, 50, ... la creación y la eliminación ocurren en el mismo segundo y el orden entre ellas lo decide el planificador, los resultados exactos pueden variar levemente entre ejecuciones con la misma semilla.
+Las pruebas de la simulación se hicieron con la semilla 42, un disco de 1 MB, bloques de 16 KB y archivos de 8 a 64 KB. Como en los segundos 30, 40, 50, ... la creación y la eliminación ocurren en el mismo segundo y el orden entre ellas lo decide el planificador, los resultados exactos pueden variar levemente entre ejecuciones con la misma semilla.
 
 - **Contigua:** en `t = 35 s` se eliminó el archivo 6, que ocupaba los bloques 12 a 15, y en `t = 36 s` el archivo 19 reutilizó exactamente ese hueco. La simulación terminó en `t = 54 s` por fragmentación externa: el archivo 28 necesitaba 2 bloques y había 2 libres, pero en huecos separados de 1 bloque.
 - **Enlazada:** después de las eliminaciones, los archivos nuevos ocuparon los bloques liberados aunque no fueran consecutivos, por ejemplo `cadena 5..6 -> 47..48 -> fin`. La simulación terminó por falta de espacio. En la enlazada el archivo 1, de 16 KB, ocupa 2 bloques, porque cada bloque guarda solo 16 380 bytes de datos.
 - **Indexada:** también reutilizó bloques sueltos, por ejemplo `indice 7 -> datos 8, 61..63`, y terminó por falta de espacio contando el bloque índice del archivo rechazado.
+
+Para probar el acceso se usó un disco de 4 MB con bloques de 1 KB y archivos de 8 a 300 KB, con la semilla 42, para que la simulación alcance los 30 segundos. Los resultados se comprobaron a mano:
+
+- **Contigua:** la posición 124 501 del archivo 5, que comienza en el bloque 637, está en el bloque lógico 121 (124 501 / 1024) con desplazamiento 597. Por lo tanto está en el bloque físico 758 y en el byte `758 * 1024 + 597 = 776 789` del disco. Todos los accesos de la ejecución necesitaron 1 lectura.
+- **Enlazada:** la misma posición está en el bloque lógico 122 (124 501 / 1020) con desplazamiento 61, porque cada bloque guarda 1020 bytes de datos. La cadena se recorrió por los bloques 643 a 765, con 123 accesos. El promedio de la ejecución fue 73,5 accesos, con un máximo de 140.
+- **Indexada:** con un bloque índice se necesitaron siempre 2 accesos. Con un disco de 8 MB, archivos de 200 a 900 KB y la semilla 3 se probó un archivo con tres bloques índice: el bloque lógico 602 está en el tercer bloque índice (602 / 255 = 2), entrada 92, y se necesitaron 4 accesos.
 
 Para probar Ctrl+C se ejecutó el programa compilado normalmente con un disco de 100 MB y bloques de 4 KB, y se envió SIGINT a los 5 segundos. Se crearon los archivos de `t = 0`, `t = 2` y `t = 4` s, el programa informó la interrupción en `t = 5 s`, mostró el resumen y terminó con el código `0`. En la misma prueba se comprobó que los archivos se crean cada 2 segundos de tiempo real.
 
@@ -304,3 +351,4 @@ Para probar la validación se ingresaron textos, ceros, números negativos, núm
 - **Asignación indexada.** Se incorporaron los bloques índice con punteros de 4 bytes, el esquema enlazado para archivos que no caben en un solo bloque índice y su representación en el mapa del disco.
 - **Simulación y creación periódica.** Se incorporaron los hilos de la simulación, la creación de un archivo cada 2 segundos con espera pasiva, la tabla de archivos, el término cuando un archivo no cabe, el manejo de Ctrl+C y la semilla opcional.
 - **Eliminación periódica.** Se incorporó la liberación de bloques para los tres mecanismos y el hilo que, desde los 30 segundos, elimina un archivo al azar cada 5 segundos.
+- **Acceso lógico.** Se incorporó el hilo que, desde los 30 segundos, accede cada 5 segundos a una posición lógica al azar, la localiza según el mecanismo, muestra su ubicación física y cuenta los accesos a disco necesarios.

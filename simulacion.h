@@ -10,16 +10,11 @@
 #include "config.h"
 #include "disco.h"
 
-// Duracion real, en milisegundos, de un segundo de la simulacion. Se puede reducir
-// al compilar (por ejemplo con -DMS_POR_SEGUNDO=20) para hacer pruebas rapidas.
-#ifndef MS_POR_SEGUNDO
-#define MS_POR_SEGUNDO 1000
-#endif
-
 // Tiempos del enunciado, en segundos de la simulacion
 #define INTERVALO_CREACION    2
 #define INICIO_PERIODICOS     30   // desde aqui se eliminan archivos y se accede a ellos
 #define INTERVALO_ELIMINACION 5
+#define INTERVALO_ACCESO      5
 
 // Archivos que se muestran como maximo en la tabla final
 #define MAX_TABLA 40
@@ -45,6 +40,11 @@ typedef struct {
     // contadores de la simulacion
     int creados;
     int eliminados;
+
+    // accesos a posiciones logicas
+    int      accesos_simulados;   // cantidad de accesos realizados
+    uint64_t suma_accesos;        // bloques leidos en total
+    uint32_t max_accesos;         // mayor cantidad de bloques leidos en un acceso
 
     // archivo que no se pudo asignar y estado de los huecos en ese momento
     Archivo      rechazado;

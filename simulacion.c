@@ -18,28 +18,22 @@ static const char *plural(uint32_t n) {
 
 // Tiempo
 
+
 // Instante absoluto en que comienza el segundo indicado de la simulacion
 static struct timespec instante(const Simulacion *s, int segundo) {
-    long long ms = (long long)segundo * MS_POR_SEGUNDO;
     struct timespec t = s->inicio;
-
-    t.tv_sec += (time_t)(ms / 1000);
-    t.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (t.tv_nsec >= 1000000000L) {
-        t.tv_sec++;
-        t.tv_nsec -= 1000000000L;
-    }
+    t.tv_sec += segundo;
     return t;
 }
 
-// Segundos de simulacion transcurridos desde el inicio
+// Segundos completos transcurridos desde el inicio de la simulacion
 static int segundos_transcurridos(const Simulacion *s) {
     struct timespec ahora;
     clock_gettime(CLOCK_MONOTONIC, &ahora);
 
     long long ms = (long long)(ahora.tv_sec - s->inicio.tv_sec) * 1000 +
                    (ahora.tv_nsec - s->inicio.tv_nsec) / 1000000L;
-    return (int)(ms / MS_POR_SEGUNDO);
+    return (int)(ms / 1000);
 }
 
 // Espera, sin consumir CPU, hasta el segundo indicado o hasta que la simulacion
@@ -73,6 +67,7 @@ static void terminar(Simulacion *s, RazonFin razon, int segundo) {
 
 // Tabla de archivos
 
+
 // Asegura que la tabla tenga espacio para un archivo mas
 static bool asegurar_capacidad(Simulacion *s) {
     if (s->cantidad < s->capacidad) {
@@ -97,6 +92,14 @@ static void quitar_archivo(Simulacion *s, size_t i) {
     s->cantidad--;
 }
 
+// Entero aleatorio entre 0 y limite - 1. Combina dos llamadas a rand_r() para
+// cubrir archivos de mas de 2 GB.
+static uint64_t aleatorio_hasta(unsigned int *seed, uint64_t limite) {
+    uint64_t alto = (uint64_t)rand_r(seed);
+    uint64_t bajo = (uint64_t)rand_r(seed);
+    return ((alto << 31) | bajo) % limite;
+}
+
 // Muestra la ocupacion del disco, sus huecos y, si es pequeño, el mapa
 static void mostrar_estado_disco(const Simulacion *s) {
     EstadoHuecos h;
@@ -111,6 +114,7 @@ static void mostrar_estado_disco(const Simulacion *s) {
 
 
 // Eventos. Se ejecutan con el mutex tomado.
+
 
 static void evento_crear(Simulacion *s, int segundo, unsigned int *seed) {
     Mecanismo m = s->cfg.mecanismo;
@@ -193,8 +197,37 @@ static void evento_eliminar(Simulacion *s, int segundo, unsigned int *seed) {
     mostrar_estado_disco(s);
 }
 
+static void evento_acceder(Simulacion *s, int segundo, unsigned int *seed) {
+    if (s->cantidad == 0) {
+        printf("[t=%3ds] ACCESO: no hay archivos en el disco\n", segundo);
+        return;
+    }
+
+    // elige un archivo al azar y una posicion al azar dentro de el
+    const Archivo *a = &s->archivos[(size_t)rand_r(seed) % s->cantidad];
+    uint64_t bytes = (uint64_t)a->tamano_kb * 1024;
+    uint64_t posicion = aleatorio_hasta(seed, bytes);
+
+    printf("[t=%3ds] ACCESO archivo %d (%c), posicion logica %llu (de 0 a %llu)\n",
+           segundo, a->id, disco_simbolo(a->id, BLOQUE_DATOS),
+           (unsigned long long)posicion, (unsigned long long)(bytes - 1));
+
+    Acceso acceso;
+    localizar_posicion(s->cfg.mecanismo, &s->disco, a, posicion, &acceso);
+    printf("          ubicacion fisica: bloque %u, byte %llu del disco\n",
+           (unsigned)acceso.bloque_fisico, (unsigned long long)acceso.direccion_fisica);
+    printf("          accesos a disco: %u\n", (unsigned)acceso.accesos);
+
+    s->accesos_simulados++;
+    s->suma_accesos += acceso.accesos;
+    if (acceso.accesos > s->max_accesos) {
+        s->max_accesos = acceso.accesos;
+    }
+}
+
 
 // Hilos
+
 
 // Crea un archivo en t = 0 y luego cada INTERVALO_CREACION segundos
 static void *hilo_creador(void *arg) {
@@ -222,6 +255,24 @@ static void *hilo_eliminador(void *arg) {
             break;
         }
         evento_eliminar(s, segundo, &seed);
+        fflush(stdout);
+    }
+    pthread_mutex_unlock(&s->mutex);
+    return NULL;
+}
+
+// Desde INICIO_PERIODICOS accede a una posicion logica cada INTERVALO_ACCESO segundos
+static void *hilo_accesor(void *arg) {
+    Simulacion *s = arg;
+    unsigned int seed = s->cfg.seed + 2;
+
+    pthread_mutex_lock(&s->mutex);
+    for (int k = 0; ; k++) {
+        int segundo = INICIO_PERIODICOS + k * INTERVALO_ACCESO;
+        if (!esperar_hasta(s, segundo)) {
+            break;
+        }
+        evento_acceder(s, segundo, &seed);
         fflush(stdout);
     }
     pthread_mutex_unlock(&s->mutex);
@@ -256,6 +307,7 @@ static void *hilo_senales(void *arg) {
 
 
 // Interfaz
+
 
 bool simulacion_iniciar(Simulacion *s, const Config *cfg) {
     memset(s, 0, sizeof *s);
@@ -304,9 +356,10 @@ bool simulacion_ejecutar(Simulacion *s) {
     sigaddset(&senales, SIGINT);
     pthread_sigmask(SIG_BLOCK, &senales, NULL);
 
-    printf("\nse crea un archivo cada %d s y desde t = %d s se elimina uno cada %d s "
-           "(Ctrl+C para terminar antes)\n\n",
-           INTERVALO_CREACION, INICIO_PERIODICOS, INTERVALO_ELIMINACION);
+    printf("\nse crea un archivo cada %d s; desde t = %d s se elimina uno cada %d s "
+           "y se accede a una posicion cada %d s (Ctrl+C para terminar antes)\n\n",
+           INTERVALO_CREACION, INICIO_PERIODICOS, INTERVALO_ELIMINACION,
+           INTERVALO_ACCESO);
     fflush(stdout);
 
     clock_gettime(CLOCK_MONOTONIC, &s->inicio);
@@ -318,7 +371,7 @@ bool simulacion_ejecutar(Simulacion *s) {
               stderr);
     }
 
-    void *(*funciones[])(void *) = {hilo_creador, hilo_eliminador};
+    void *(*funciones[])(void *) = {hilo_creador, hilo_eliminador, hilo_accesor};
     enum { CANTIDAD_HILOS = sizeof funciones / sizeof funciones[0] };
     pthread_t hilos[CANTIDAD_HILOS];
     int creados = 0;
@@ -377,6 +430,13 @@ void simulacion_mostrar_resumen(const Simulacion *s) {
     printf("archivos creados: %d\n", s->creados);
     printf("archivos eliminados: %d\n", s->eliminados);
     printf("archivos en disco: %zu\n", s->cantidad);
+    if (s->accesos_simulados > 0) {
+        printf("accesos simulados: %d | promedio de bloques leidos: %.2f | maximo: %u\n",
+               s->accesos_simulados, (double)s->suma_accesos / s->accesos_simulados,
+               (unsigned)s->max_accesos);
+    } else {
+        puts("accesos simulados: 0");
+    }
 
     // seguimiento de los bloques de cada archivo que sigue en el disco
     puts("\ntabla de archivos en disco:");

@@ -25,6 +25,16 @@ typedef enum {
     SIN_MEMORIA          // no se pudo reservar la memoria de los bloques indice
 } Resultado;
 
+// Resultado de localizar una posicion logica dentro de un archivo
+typedef struct {
+    uint64_t posicion;          // byte logico pedido, desde 0
+    uint64_t bloque_logico;     // bloque del archivo que contiene la posicion
+    uint64_t desplazamiento;    // byte dentro de ese bloque
+    uint32_t bloque_fisico;     // bloque del disco que contiene la posicion
+    uint64_t direccion_fisica;  // byte del disco que corresponde a la posicion
+    uint32_t accesos;           // bloques que se leen del disco para encontrarlo
+} Acceso;
+
 // Calcula los bloques de bytes_utiles necesarios para guardar bytes_archivo,
 // redondeando hacia arriba
 uint64_t calcular_bloques(uint64_t bytes_archivo, uint64_t bytes_utiles);
@@ -48,6 +58,11 @@ Resultado asignar_archivo(Mecanismo m, Disco *disco, Archivo *archivo);
 // Libera todos los bloques de un archivo con el mecanismo elegido
 void liberar_archivo(Mecanismo m, Disco *disco, const Archivo *archivo);
 
+// Localiza en el disco una posicion logica del archivo, muestra el recorrido
+// y cuenta los bloques que se leen para encontrarla
+void localizar_posicion(Mecanismo m, const Disco *disco, const Archivo *archivo,
+                        uint64_t posicion, Acceso *acceso);
+
 // Muestra los bloques que ocupa un archivo
 void mostrar_bloques(Mecanismo m, const Disco *disco, const Archivo *archivo);
 
@@ -66,16 +81,19 @@ void secuencia_terminar(Secuencia *s);
 // contigua.c
 Resultado contigua_asignar(Disco *disco, Archivo *archivo);
 void contigua_liberar(Disco *disco, const Archivo *archivo);
+void contigua_localizar(const Disco *disco, const Archivo *archivo, Acceso *acceso);
 void contigua_mostrar(const Disco *disco, const Archivo *archivo);
 
 // enlazada.c
 Resultado enlazada_asignar(Disco *disco, Archivo *archivo);
 void enlazada_liberar(Disco *disco, const Archivo *archivo);
+void enlazada_localizar(const Disco *disco, const Archivo *archivo, Acceso *acceso);
 void enlazada_mostrar(const Disco *disco, const Archivo *archivo);
 
 // indexada.c
 Resultado indexada_asignar(Disco *disco, Archivo *archivo);
 void indexada_liberar(Disco *disco, const Archivo *archivo);
+void indexada_localizar(const Disco *disco, const Archivo *archivo, Acceso *acceso);
 void indexada_mostrar(const Disco *disco, const Archivo *archivo);
 
 #endif

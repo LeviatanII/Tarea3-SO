@@ -71,6 +71,33 @@ void liberar_archivo(Mecanismo m, Disco *disco, const Archivo *archivo) {
     }
 }
 
+void localizar_posicion(Mecanismo m, const Disco *disco, const Archivo *archivo,
+                        uint64_t posicion, Acceso *acceso) {
+    // la posicion se divide por el espacio de datos de cada bloque
+    uint64_t bytes_utiles = bytes_utiles_bloque(m, disco->bytes_bloque);
+
+    acceso->posicion = posicion;
+    acceso->bloque_logico = posicion / bytes_utiles;
+    acceso->desplazamiento = posicion % bytes_utiles;
+    acceso->bloque_fisico = SIN_BLOQUE;
+    acceso->accesos = 0;
+
+    printf("          bloque logico %llu, desplazamiento %llu (%llu bytes de datos por "
+           "bloque)\n", (unsigned long long)acceso->bloque_logico,
+           (unsigned long long)acceso->desplazamiento, (unsigned long long)bytes_utiles);
+
+    switch (m) {
+    case CONTIGUA: contigua_localizar(disco, archivo, acceso); break;
+    case ENLAZADA: enlazada_localizar(disco, archivo, acceso); break;
+    case INDEXADA: indexada_localizar(disco, archivo, acceso); break;
+    }
+
+    // los datos de cada bloque comienzan al inicio del bloque; en la enlazada
+    // el puntero queda en los ultimos bytes
+    acceso->direccion_fisica = (uint64_t)acceso->bloque_fisico * disco->bytes_bloque +
+                               acceso->desplazamiento;
+}
+
 void mostrar_bloques(Mecanismo m, const Disco *disco, const Archivo *archivo) {
     switch (m) {
     case CONTIGUA: contigua_mostrar(disco, archivo); break;
