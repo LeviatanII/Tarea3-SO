@@ -1,29 +1,62 @@
 #ifndef ASIGNACION_H
 #define ASIGNACION_H
 
-#include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
+#include "config.h"
 #include "disco.h"
 
+// Entrada del directorio: lo que el sistema guarda de cada archivo
 typedef struct {
-    int    tamano_kb;         // tamaño del archivo
-    size_t bloque_inicial;    // primer bloque del archivo
-    size_t cantidad_bloques;  // bloques que ocupa el archivo
+    int      id;              // identificador del archivo, desde 1
+    int      tamano_kb;       // tamaño del archivo
+    uint32_t primer_bloque;   // contigua: inicio del tramo
+                              // enlazada: primer bloque de la cadena
+    uint32_t bloques_datos;   // bloques con datos del archivo
+    uint32_t bloques_indice;  // bloques indice (solo indexada)
 } Archivo;
+
+typedef enum {
+    ASIGNADO,            // el archivo quedo guardado en el disco
+    SIN_ESPACIO,         // no hay suficientes bloques libres
+    SIN_HUECO_CONTIGUO   // hay bloques libres, pero ningun tramo contiguo alcanza
+} Resultado;
 
 // Calcula los bloques de bytes_utiles necesarios para guardar bytes_archivo,
 // redondeando hacia arriba
 uint64_t calcular_bloques(uint64_t bytes_archivo, uint64_t bytes_utiles);
 
+// Bytes de cada bloque que quedan para datos segun el mecanismo
+uint64_t bytes_utiles_bloque(Mecanismo m, uint64_t bytes_bloque);
+
 // Calcula el total de bloques que ocupa un archivo segun el mecanismo
 uint64_t bloques_necesarios(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_bloque);
 
+// Calcula los bloques del archivo y lo guarda en el disco con el mecanismo elegido
+Resultado asignar_archivo(Mecanismo m, Disco *disco, Archivo *archivo);
+
+// Muestra los bloques que ocupa un archivo
+void mostrar_bloques(Mecanismo m, const Disco *disco, const Archivo *archivo);
+
+// Imprime una lista de bloques agrupando los consecutivos como inicio..fin
+typedef struct {
+    uint32_t    inicio;      // primer bloque del grupo actual
+    uint32_t    anterior;    // ultimo bloque agregado
+    bool        abierta;     // indica si hay un grupo sin imprimir
+    const char *separador;   // texto entre dos grupos
+} Secuencia;
+
+void secuencia_iniciar(Secuencia *s, const char *separador);
+void secuencia_agregar(Secuencia *s, uint32_t bloque);
+void secuencia_terminar(Secuencia *s);
+
 // contigua.c
-int asignar_contiguo(Disco *disco, Archivo *archivo);
+Resultado contigua_asignar(Disco *disco, Archivo *archivo);
+void contigua_mostrar(const Disco *disco, const Archivo *archivo);
 
 // enlazada.c
-int asignar_enlazado(Disco *disco, Archivo *archivo);
-void mostrar_cadena(const Disco *disco, const Archivo *archivo);
+Resultado enlazada_asignar(Disco *disco, Archivo *archivo);
+void enlazada_mostrar(const Disco *disco, const Archivo *archivo);
 
 #endif

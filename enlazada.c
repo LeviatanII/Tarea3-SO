@@ -2,47 +2,41 @@
 
 #include "asignacion.h"
 
-int asignar_enlazado(Disco *disco, Archivo *archivo) {
-    // cada bloque reserva BYTES_PUNTERO bytes para guardar el indice del siguiente
-    uint64_t bytes_utiles = disco->bytes_bloque - BYTES_PUNTERO;
-    uint64_t necesarios = calcular_bloques((uint64_t)archivo->tamano_kb * 1024, bytes_utiles);
+Resultado enlazada_asignar(Disco *disco, Archivo *archivo) {
+    uint32_t necesarios = archivo->bloques_datos;
     if (necesarios > disco->bloques_libres) {
-        return 0;
+        return SIN_ESPACIO;
     }
 
-    size_t anterior = 0;
-    size_t asignados = 0;
-    for (size_t i = 0; i < disco->total_bloques && asignados < necesarios; i++) {
-        if (disco->ocupados[i]) {
-            continue;
-        }
+    // toma los primeros bloques libres, sin importar si son consecutivos
+    uint32_t anterior = SIN_BLOQUE;
+    uint32_t bloque = disco_buscar_libre(disco, 0);
+    for (uint32_t asignados = 0; asignados < necesarios; asignados++) {
+        disco_ocupar(disco, bloque, BLOQUE_DATOS, archivo->id);
+        disco->siguiente[bloque] = SIN_BLOQUE;
 
-        disco->ocupados[i] = 1;
-        disco->siguientes[i] = UINT64_MAX;
-
-        if (asignados == 0) {
-            archivo->bloque_inicial = i;
+        if (anterior == SIN_BLOQUE) {
+            archivo->primer_bloque = bloque;
         } else {
-            // conecta el bloque anterior con el bloque libre que encontramos
-            disco->siguientes[anterior] = i;
+            // el bloque anterior guarda el puntero al bloque que encontramos
+            disco->siguiente[anterior] = bloque;
         }
 
-        anterior = i;
-        asignados++;
+        anterior = bloque;
+        bloque = disco_buscar_libre(disco, bloque + 1);
     }
 
-    archivo->cantidad_bloques = asignados;
-    disco->bloques_libres -= asignados;
-    return 1;
+    return ASIGNADO;
 }
 
-void mostrar_cadena(const Disco *disco, const Archivo *archivo) {
-    uint64_t actual = archivo->bloque_inicial;
-
-    printf("cadena de bloques: ");
-    while (actual != UINT64_MAX) {
-        printf("%zu -> ", (size_t)actual);
-        actual = disco->siguientes[actual];
+void enlazada_mostrar(const Disco *disco, const Archivo *archivo) {
+    // sigue los punteros desde el primer bloque hasta la marca de fin
+    Secuencia s;
+    secuencia_iniciar(&s, " -> ");
+    fputs("cadena ", stdout);
+    for (uint32_t b = archivo->primer_bloque; b != SIN_BLOQUE; b = disco->siguiente[b]) {
+        secuencia_agregar(&s, b);
     }
-    puts("fin");
+    secuencia_terminar(&s);
+    puts(" -> fin");
 }

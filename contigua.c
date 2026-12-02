@@ -1,32 +1,47 @@
-#include <string.h>
+#include <stdio.h>
 
 #include "asignacion.h"
 
-int asignar_contiguo(Disco *disco, Archivo *archivo) {
-    uint64_t necesarios = calcular_bloques((uint64_t)archivo->tamano_kb * 1024, disco->bytes_bloque);
+Resultado contigua_asignar(Disco *disco, Archivo *archivo) {
+    uint32_t necesarios = archivo->bloques_datos;
     if (necesarios > disco->bloques_libres) {
-        return 0;
+        return SIN_ESPACIO;
     }
 
-    size_t consecutivos = 0;
-    for (size_t i = 0; i < disco->total_bloques; i++) {
-        if (disco->ocupados[i]) {
+    // primer ajuste: recorre el disco contando bloques libres consecutivos
+    uint32_t consecutivos = 0;
+    for (uint32_t i = 0; i < disco->total_bloques; i++) {
+        if (disco->tipo[i] != BLOQUE_LIBRE) {
             consecutivos = 0;
             continue;
         }
 
         consecutivos++;
         if (consecutivos == necesarios) {
-            // marca el primer tramo libre que tiene el tamaño requerido
-            size_t inicio = i - (consecutivos - 1);
-            memset(disco->ocupados + inicio, 1, consecutivos);
-
-            archivo->bloque_inicial = inicio;
-            archivo->cantidad_bloques = consecutivos;
-            disco->bloques_libres -= consecutivos;
-            return 1;
+            // ocupa el primer tramo libre que tiene el tamaño requerido
+            uint32_t inicio = i - (necesarios - 1);
+            for (uint32_t b = inicio; b <= i; b++) {
+                disco_ocupar(disco, b, BLOQUE_DATOS, archivo->id);
+            }
+            archivo->primer_bloque = inicio;
+            return ASIGNADO;
         }
     }
 
-    return 0;
+    // hay bloques libres suficientes, pero estan repartidos en tramos mas cortos
+    return SIN_HUECO_CONTIGUO;
+}
+
+void contigua_mostrar(const Disco *disco, const Archivo *archivo) {
+    (void)disco;
+
+    // la entrada del directorio guarda el inicio y el largo del tramo
+    uint32_t inicio = archivo->primer_bloque;
+    uint32_t ultimo = inicio + archivo->bloques_datos - 1;
+    printf("inicio %u, largo %u ", (unsigned)inicio, (unsigned)archivo->bloques_datos);
+    if (inicio == ultimo) {
+        printf("(bloque %u)\n", (unsigned)inicio);
+    } else {
+        printf("(bloques %u..%u)\n", (unsigned)inicio, (unsigned)ultimo);
+    }
 }
