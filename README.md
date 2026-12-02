@@ -12,21 +12,27 @@ Los bloques se numeran desde cero. Para cada bloque el disco registra si está l
 
 En la asignación contigua, el programa busca el primer tramo de bloques libres consecutivos donde quepa el archivo. En la asignación enlazada, ocupa los primeros bloques libres que encuentra y registra en cada uno el puntero al siguiente bloque de la cadena. En la asignación indexada, cada archivo tiene uno o más bloques índice con los punteros a sus bloques de datos.
 
+La simulación ocurre en tiempo real. Cada dos segundos se crea un archivo de tamaño aleatorio dentro del rango ingresado y se muestra dónde quedó guardado. La simulación termina cuando un archivo nuevo no cabe en el disco, o cuando el usuario presiona Ctrl+C. Al terminar se muestra un resumen con la tabla de archivos que quedaron en el disco.
+
 ## Compilación
 
 Desde la raíz del repositorio, compilar con las opciones indicadas en la pauta:
 
 ```bash
-gcc -Wall -Wextra -std=c17 main.c config.c disco.c asignacion.c contigua.c enlazada.c indexada.c -o simulador -lpthread
+gcc -Wall -Wextra -std=c17 main.c config.c disco.c asignacion.c contigua.c enlazada.c indexada.c simulacion.c -o simulador -lpthread
 ```
 
 El código compila sin advertencias con estas opciones.
 
+Para hacer pruebas rápidas se puede acortar la duración real de cada segundo de la simulación con la macro `MS_POR_SEGUNDO`, que por defecto vale 1000. Por ejemplo, con `-DMS_POR_SEGUNDO=10` cada segundo simulado dura 10 ms, pero los tiempos que se muestran siguen siendo los de la simulación. La entrega se compila sin esta opción.
+
 ## Ejecución
 
 ```bash
-./simulador
+./simulador [semilla]
 ```
+
+La semilla es opcional y debe ser un entero entre 0 y 2 147 483 647. Con la misma semilla y la misma configuración, los tamaños de los archivos se repiten, lo que permite reproducir una ejecución. Si no se indica, se usa la hora actual. En ambos casos la semilla se muestra en el resumen de la configuración. Un argumento inválido o más de un argumento muestran la forma de uso y terminan el programa con el código `2`.
 
 El programa solicita los siguientes datos. Se ingresa un valor por línea, en el orden indicado.
 
@@ -36,7 +42,13 @@ El programa solicita los siguientes datos. Se ingresa un valor por línea, en el
 4. Tamaño mínimo de los archivos en KB.
 5. Tamaño máximo de los archivos en KB.
 
-Después de mostrar el resumen de la configuración, el programa prueba la asignación con un archivo del tamaño máximo ingresado.
+Después de mostrar el resumen de la configuración, el programa indica cada cuánto se crea un archivo y comienza la simulación. Para terminarla antes, se presiona Ctrl+C.
+
+Los datos también se pueden entregar desde un archivo o una tubería, por ejemplo:
+
+```bash
+printf '1\n16\ncontigua\n8\n64\n' | ./simulador 42
+```
 
 ## Validación de parámetros
 
@@ -79,7 +91,7 @@ Si el disco tiene como máximo 256 bloques, el programa muestra un mapa con una 
 
 ```text
           mapa (. libre, letra = archivo dueño del bloque):
-        0 AAAA............................................................
+        0 ABBCCCDDEEEEFFFFGGGG............................................
 ```
 
 ## Asignación indexada
@@ -97,24 +109,60 @@ El archivo se asigna solo si la suma de ambos no supera los bloques libres. Cada
 
 Antes de tocar el disco se reserva la memoria para el contenido de todos los bloques índice. Si esa reserva falla, se libera lo reservado y se informa el error, por lo que el disco nunca queda con un archivo asignado a medias. En memoria solo se guardan las entradas usadas de cada bloque índice; las demás entradas existen en el disco simulado, pero no se utilizan.
 
-Con un disco de 1 MB, bloques de 1 KB y un archivo de 300 KB, el archivo necesita 300 bloques de datos y 2 bloques índice:
+Por ejemplo, con bloques de 1 KB cada bloque índice apunta a 255 bloques de datos. Un archivo de 300 KB necesita 300 bloques de datos y 2 bloques índice. En un disco vacío queda así:
 
 ```text
-archivo de prueba: 300 KB en 300 bloques de datos y 2 bloques indice
-bloques: indice 0 -> datos 1..255 | indice 256 -> datos 257..301
+indice 0 -> datos 1..255 | indice 256 -> datos 257..301
 ```
+
+## Simulación y eventos periódicos
+
+La simulación se implementa con hilos POSIX que comparten la estructura `Simulacion`. Esta contiene la configuración, el disco, la tabla de archivos (el directorio), los contadores y las primitivas de sincronización.
+
+- El **hilo creador** crea un archivo en `t = 0` y luego cada `INTERVALO_CREACION` segundos (2 s). El tamaño se elige al azar entre el mínimo y el máximo con `rand_r()`, usando la semilla de la configuración.
+- El **hilo de señales** espera Ctrl+C y termina la simulación de forma ordenada.
+
+### Exclusión mutua
+
+Todo el estado compartido (el disco, la tabla de archivos, los contadores y el indicador de término) se protege con un único `pthread_mutex_t`. Cada evento se ejecuta completo con el mutex tomado, por lo que otro hilo nunca observa el disco a mitad de una asignación. Los mensajes de un evento también se imprimen con el mutex tomado, así que las líneas de dos eventos no se mezclan en la pantalla.
+
+### Espera sin busy-waiting
+
+Los hilos no usan `sleep()` ni revisan el reloj en un ciclo. Cada hilo calcula el instante absoluto de su próximo evento (inicio de la simulación + segundo del evento) y espera con `pthread_cond_timedwait()` sobre la variable de condición `cond_fin`. Mientras espera no consume CPU y libera el mutex.
+
+Como el instante se calcula desde el inicio de la simulación y no desde el evento anterior, el tiempo que tarda cada evento no se acumula y los eventos no se desfasan. La variable de condición utiliza el reloj `CLOCK_MONOTONIC`, que no cambia si se ajusta la hora del sistema.
+
+Cuando la simulación termina, `pthread_cond_broadcast()` despierta de inmediato a todos los hilos, sin esperar a que se cumpla su próximo evento. La espera se repite en un ciclo para tolerar despertares espurios.
+
+### Término de la simulación
+
+Antes de asignar un archivo se reserva su lugar en la tabla de archivos. Luego el archivo se asigna con el mecanismo elegido. Si no cabe, el programa informa el motivo y termina la simulación:
+
+- **Sin espacio:** el archivo necesita más bloques que los bloques libres del disco. Puede ocurrir con cualquier mecanismo. En la indexada se cuentan también los bloques índice.
+- **Fragmentación externa:** solo en la contigua. Hay bloques libres suficientes, pero ningún hueco es lo bastante grande para el archivo.
+
+En ambos casos se guarda el archivo rechazado y el estado de los huecos en ese momento, para mostrarlos en el resumen.
+
+### Manejo de Ctrl+C
+
+SIGINT se bloquea con `pthread_sigmask()` antes de crear los hilos, por lo que todos la heredan bloqueada. Un hilo dedicado la recibe con `sigwait()`. Así, la señal se atiende como un evento normal del programa, fuera de un manejador asíncrono, y puede usar el mutex y la variable de condición sin riesgo.
+
+Al recibir Ctrl+C, el hilo de señales marca el término de la simulación y despierta a los demás hilos. Cuando todos terminan, el programa muestra el resumen igual que en un término normal.
+
+Si nadie presiona Ctrl+C, el hilo principal cancela el hilo de señales con `pthread_cancel()`, ya que `sigwait()` es un punto de cancelación. Mientras atiende la señal, el hilo de señales desactiva su cancelación para no terminar con el mutex tomado. SIGINT queda bloqueada hasta el final del programa, de modo que un segundo Ctrl+C no corta el resumen.
 
 ## Organización del código
 
 El código se separa en módulos, de forma que cada mecanismo de asignación queda en su propio archivo.
 
-- `main.c` contiene el punto de entrada del programa. Lee la configuración, crea el disco y ejecuta la prueba correspondiente al mecanismo elegido.
+- `main.c` contiene el punto de entrada del programa. Lee la semilla y la configuración, inicia la simulación, muestra el resumen y libera los recursos.
 - `config.c` y `config.h` definen los parámetros del programa (`Config`) y los mecanismos disponibles (`Mecanismo`). Implementan la lectura y validación de los datos ingresados.
 - `disco.c` y `disco.h` definen la representación del disco (`Disco`), el estado de cada bloque, la búsqueda de bloques libres, el conteo de huecos y el mapa del disco.
 - `asignacion.c` y `asignacion.h` definen la estructura `Archivo`, los resultados posibles de una asignación, el cálculo de bloques necesarios y las funciones que eligen el mecanismo correspondiente.
 - `contigua.c` implementa la asignación contigua.
 - `enlazada.c` implementa la asignación enlazada.
 - `indexada.c` implementa la asignación indexada.
+- `simulacion.c` y `simulacion.h` definen el estado compartido de la simulación (`Simulacion`) e implementan los hilos, los eventos periódicos, el término y el resumen.
 
 ## Funciones implementadas
 
@@ -124,8 +172,9 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `pedir_mecanismo()` muestra los mecanismos disponibles y acepta su número o su nombre.
 - `pedir_tamano_archivo()` pide un tamaño de archivo y comprueba que quepa en el disco vacío.
 - `config_leer()` solicita todos los parámetros en orden y calcula la cantidad de bloques completos del disco.
+- `config_leer_seed()` convierte el argumento de la línea de comandos en una semilla válida.
 - `mecanismo_nombre()` entrega el nombre de un mecanismo.
-- `config_mostrar()` muestra el resumen de la configuración: tamaño del disco, cantidad y tamaño de los bloques, mecanismo y rango de tamaños de los archivos.
+- `config_mostrar()` muestra el resumen de la configuración: tamaño del disco, cantidad y tamaño de los bloques, mecanismo, rango de tamaños de los archivos y semilla.
 - `disco_crear()` reserva los arreglos `tipo` y `dueno`, el arreglo `siguiente` en el modo enlazado y el arreglo `indice` en el modo indexado. Deja todos los bloques libres.
 - `disco_destruir()` libera la memoria del disco, incluido el contenido de los bloques índice de los archivos que siguen en él.
 - `disco_ocupar()` marca un bloque como ocupado por un archivo e indica si guarda datos o es un bloque índice.
@@ -149,41 +198,70 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `indexada_asignar()` reserva el contenido de los bloques índice, ocupa cada bloque índice y sus bloques de datos y enlaza los bloques índice entre sí.
 - `liberar_reservados()` libera los bloques índice reservados en memoria si la reserva falla a mitad de camino.
 - `indexada_mostrar()` recorre los bloques índice del archivo y muestra los bloques de datos a los que apunta cada uno.
+- `uso()` muestra la forma correcta de invocar el programa.
+- `simulacion_iniciar()` crea el disco, la tabla de archivos, el mutex y la variable de condición con reloj monótono. Si algún paso falla, libera lo que alcanzó a crear.
+- `simulacion_ejecutar()` bloquea SIGINT, registra el instante de inicio, crea el hilo de señales y los hilos de eventos, y espera a que terminen.
+- `simulacion_mostrar_resumen()` muestra el motivo de término, la duración, el archivo rechazado, los archivos creados y la tabla de archivos con sus bloques.
+- `simulacion_destruir()` destruye el mutex y la variable de condición y libera la tabla de archivos y el disco.
+- `instante()` calcula el instante absoluto en que comienza un segundo de la simulación.
+- `segundos_transcurridos()` calcula cuántos segundos de simulación pasaron desde el inicio.
+- `esperar_hasta()` espera con `pthread_cond_timedwait()` hasta un segundo de la simulación o hasta que la simulación termine.
+- `terminar()` registra el motivo y el segundo de término y despierta a todos los hilos con `pthread_cond_broadcast()`. Solo cuenta el primer motivo.
+- `asegurar_capacidad()` duplica el tamaño de la tabla de archivos con `realloc()` cuando se llena.
+- `mostrar_estado_disco()` muestra los bloques ocupados, los bloques libres, los huecos, el mayor hueco y el mapa.
+- `evento_crear()` elige el tamaño del archivo, lo asigna y lo agrega a la tabla. Si no cabe, informa el motivo y termina la simulación.
+- `hilo_creador()` crea un archivo cada 2 segundos.
+- `hilo_senales()` espera Ctrl+C con `sigwait()` y termina la simulación.
+- `texto_razon()` entrega el texto que describe el motivo de término.
+
+## Mensajes de salida
+
+Cada evento comienza con el segundo de la simulación en que ocurre. Las líneas siguientes del evento se muestran con sangría.
+
+`CREAR` indica la creación de un archivo: su número, su letra en el mapa, su tamaño y los bloques que necesita. Si el archivo cabe, se muestran sus bloques según el mecanismo, el estado del disco y el mapa. Si no cabe, se indica el motivo.
+
+```text
+[t= 10s] CREAR archivo 6 (F) de 60 KB: 4 bloques de datos
+          bloques: inicio 12, largo 4 (bloques 12..15)
+          disco: 16/64 bloques ocupados | libres: 48 | huecos: 1 | mayor hueco: 48
+          mapa (. libre, letra = archivo dueño del bloque):
+        0 ABBCCCDDEEEEFFFF................................................
+```
+
+Los bloques de cada archivo se muestran según la información que guarda su mecanismo:
+
+- Contigua: `inicio 12, largo 4 (bloques 12..15)`.
+- Enlazada: `cadena 0..1 -> 5 -> fin`, recorriendo los punteros desde el primer bloque.
+- Indexada: `indice 2 -> datos 3..4`, recorriendo los bloques índice del archivo.
+
+`Ctrl+C recibido` indica que el usuario interrumpió la simulación.
+
+Al terminar se muestra el motivo de término, la duración, el archivo que no cupo (si corresponde), la cantidad de archivos creados y en disco, la tabla de archivos con los bloques de cada uno (hasta 40 archivos) y el mapa final.
 
 ## Pruebas de ejecución
 
-Se configura un disco de 1 MB, con bloques de 16 KB y archivos de 8 a 64 KB. Con el mecanismo contiguo, el archivo de prueba de 64 KB ocupa los bloques del 0 al 3 y queda un solo hueco de 60 bloques.
+Las pruebas de la simulación se hicieron con la semilla 42, un disco de 1 MB, bloques de 16 KB y archivos de 8 a 64 KB. Para repetirlas rápido se compiló una copia con `-DMS_POR_SEGUNDO=10`.
 
-Con el mecanismo enlazado, cada bloque guarda 16 380 bytes de datos, por lo que el mismo archivo necesita 5 bloques.
+- **Contigua:** se crearon 22 archivos y la simulación terminó en `t = 44 s`, cuando el archivo 23 necesitaba 4 bloques y no quedaba ninguno libre. Como todavía no se eliminan archivos, no aparecen huecos.
+- **Enlazada:** se crearon 20 archivos. El archivo 1 mide 16 KB, exactamente un bloque, pero ocupa 2 bloques porque cada bloque guarda solo 16 380 bytes de datos. La simulación terminó cuando el archivo 21 necesitaba 5 bloques y quedaban 4.
+- **Indexada:** se crearon 17 archivos, cada uno con su bloque índice. La simulación terminó cuando el archivo 18 necesitaba 5 bloques (4 de datos y 1 índice) y quedaba 1 libre.
 
-```text
-archivo de prueba: 64 KB en 5 bloques
-bloques: cadena 0..4 -> fin
-bloques libres: 59 | huecos: 1 | mayor hueco: 59 bloques
-          mapa (. libre, letra = archivo dueño del bloque):
-        0 AAAAA...........................................................
-```
+Para probar Ctrl+C se ejecutó el programa compilado normalmente con un disco de 100 MB y bloques de 4 KB, y se envió SIGINT a los 5 segundos. Se crearon los archivos de `t = 0`, `t = 2` y `t = 4` s, el programa informó la interrupción en `t = 5 s`, mostró el resumen y terminó con el código `0`. En la misma prueba se comprobó que los archivos se crean cada 2 segundos de tiempo real.
 
-Con el mecanismo indexado, el archivo de 64 KB ocupa un bloque índice y 4 bloques de datos. En el mapa, el bloque índice aparece en minúscula.
+Se verificó con `valgrind --leak-check=full` que, con los tres mecanismos, la simulación no deja memoria sin liberar ni errores de memoria.
 
-```text
-archivo de prueba: 64 KB en 4 bloques de datos y 1 bloques indice
-bloques: indice 0 -> datos 1..4
-          mapa (. libre, mayuscula = datos, minuscula = bloque indice):
-        0 aAAAA...........................................................
-```
+Límites de capacidad comprobados con la validación de parámetros:
 
-Para probar el límite del modo indexado, se configura un disco de 1 MB con bloques de 1 KB. Un archivo de 1020 KB necesita 1020 bloques de datos y 4 bloques índice, y ocupa exactamente los 1024 bloques. Un archivo de 1024 KB necesitaría 1029 bloques, por lo que el programa vuelve a pedir el tamaño máximo. Se verificó con `valgrind` que no quedan fugas de memoria.
-
-Para probar el límite de capacidad en modo enlazado, se configura un disco de 1 MB con bloques de 8 KB. Con 4 bytes de puntero, cada bloque guarda 8188 bytes de datos, por lo que un archivo de 1023 KB ocupa los 128 bloques disponibles. Si el tamaño máximo se cambia a 1024 KB, el programa informa que el archivo necesita 129 bloques y vuelve a pedir el valor.
+- En un disco de 1 MB con bloques de 1 KB y asignación indexada, un archivo de 1020 KB necesita 1020 bloques de datos y 4 bloques índice, y ocupa exactamente los 1024 bloques. Un archivo de 1024 KB necesitaría 1029 bloques, por lo que el programa vuelve a pedir el tamaño máximo.
+- En un disco de 1 MB con bloques de 8 KB y asignación enlazada, cada bloque guarda 8188 bytes de datos, por lo que un archivo de 1023 KB ocupa los 128 bloques. Para un archivo de 1024 KB el programa informa que necesita 129 bloques y vuelve a pedir el valor.
 
 Para probar la validación se ingresaron textos, ceros, números negativos, números con letras, líneas vacías y una línea de 300 caracteres. En todos los casos el programa explicó el error y volvió a pedir el dato. También se probó un disco de 8192 MB: el programa exigió bloques de al menos 8 KB para no superar el máximo de bloques. Con un tamaño máximo de archivo de 2000 KB en un disco de 64 bloques, el programa indicó que el archivo necesita 126 bloques y volvió a pedir el valor.
 
 ## Códigos de retorno
 
-- `0` indica que la ejecución terminó correctamente.
-- `1` indica un error durante la ejecución, por ejemplo si no se pudo reservar la memoria del disco o de los bloques índice.
-- `2` indica que la entrada terminó antes de completar la configuración.
+- `0` indica que la simulación terminó y se mostró el resumen, ya sea porque un archivo no cupo o porque el usuario presionó Ctrl+C.
+- `1` indica un error durante la ejecución, por ejemplo si no se pudo reservar memoria o crear un hilo.
+- `2` indica que la semilla es inválida o que la entrada terminó antes de completar la configuración.
 
 ## Avances
 
@@ -194,3 +272,4 @@ Para probar la validación se ingresaron textos, ceros, números negativos, núm
 - **Validación de parámetros.** Cada dato se vuelve a pedir hasta que sea válido, el mecanismo se acepta por número o por nombre, se limita la cantidad de bloques del disco y se comprueba que los archivos del rango quepan en el disco vacío.
 - **Representación del disco.** Cada bloque registra su tipo y el archivo al que pertenece, los punteros pasaron a ocupar 4 bytes, se agregó el conteo de huecos libres y el mapa del disco, y la asignación contigua distingue la falta de espacio de la falta de un hueco contiguo.
 - **Asignación indexada.** Se incorporaron los bloques índice con punteros de 4 bytes, el esquema enlazado para archivos que no caben en un solo bloque índice y su representación en el mapa del disco.
+- **Simulación y creación periódica.** Se incorporaron los hilos de la simulación, la creación de un archivo cada 2 segundos con espera pasiva, la tabla de archivos, el término cuando un archivo no cabe, el manejo de Ctrl+C y la semilla opcional.

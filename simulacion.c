@@ -1,0 +1,348 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "simulacion.h"
+
+#define CAPACIDAD_INICIAL 16
+
+// Entrega la terminacion del plural segun la cantidad
+static const char *plural(uint32_t n) {
+    return n == 1 ? "" : "s";
+}
+
+
+// Tiempo
+
+// Instante absoluto en que comienza el segundo indicado de la simulacion
+static struct timespec instante(const Simulacion *s, int segundo) {
+    long long ms = (long long)segundo * MS_POR_SEGUNDO;
+    struct timespec t = s->inicio;
+
+    t.tv_sec += (time_t)(ms / 1000);
+    t.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) {
+        t.tv_sec++;
+        t.tv_nsec -= 1000000000L;
+    }
+    return t;
+}
+
+// Segundos de simulacion transcurridos desde el inicio
+static int segundos_transcurridos(const Simulacion *s) {
+    struct timespec ahora;
+    clock_gettime(CLOCK_MONOTONIC, &ahora);
+
+    long long ms = (long long)(ahora.tv_sec - s->inicio.tv_sec) * 1000 +
+                   (ahora.tv_nsec - s->inicio.tv_nsec) / 1000000L;
+    return (int)(ms / MS_POR_SEGUNDO);
+}
+
+// Espera, sin consumir CPU, hasta el segundo indicado o hasta que la simulacion
+// termine. Se llama con el mutex tomado y retorna con el mutex tomado.
+// Retorna true si se llego al segundo indicado y la simulacion sigue activa.
+static bool esperar_hasta(Simulacion *s, int segundo) {
+    struct timespec limite = instante(s, segundo);
+
+    // se repite para tolerar despertares espurios
+    while (!s->terminada) {
+        int rc = pthread_cond_timedwait(&s->cond_fin, &s->mutex, &limite);
+        if (rc == ETIMEDOUT) {
+            break;
+        }
+    }
+    return !s->terminada;
+}
+
+// Marca el fin de la simulacion y despierta a todos los hilos que esperan.
+// Se llama con el mutex tomado. Solo cuenta el primer motivo de termino.
+static void terminar(Simulacion *s, RazonFin razon, int segundo) {
+    if (s->terminada) {
+        return;
+    }
+    s->terminada = true;
+    s->razon = razon;
+    s->segundo_fin = segundo;
+    pthread_cond_broadcast(&s->cond_fin);
+}
+
+
+// Tabla de archivos
+
+// Asegura que la tabla tenga espacio para un archivo mas
+static bool asegurar_capacidad(Simulacion *s) {
+    if (s->cantidad < s->capacidad) {
+        return true;
+    }
+
+    size_t nueva = s->capacidad * 2;
+    Archivo *archivos = realloc(s->archivos, nueva * sizeof *archivos);
+    if (archivos == NULL) {
+        return false;
+    }
+    s->archivos = archivos;
+    s->capacidad = nueva;
+    return true;
+}
+
+// Muestra la ocupacion del disco, sus huecos y, si es pequeño, el mapa
+static void mostrar_estado_disco(const Simulacion *s) {
+    EstadoHuecos h;
+    disco_huecos(&s->disco, &h);
+
+    printf("          disco: %u/%u bloques ocupados | libres: %u | huecos: %u | "
+           "mayor hueco: %u\n",
+           (unsigned)(s->disco.total_bloques - h.libres), (unsigned)s->disco.total_bloques,
+           (unsigned)h.libres, (unsigned)h.huecos, (unsigned)h.mayor_hueco);
+    disco_mostrar_mapa(&s->disco);
+}
+
+
+// Eventos. Se ejecutan con el mutex tomado.
+
+static void evento_crear(Simulacion *s, int segundo, unsigned int *seed) {
+    Mecanismo m = s->cfg.mecanismo;
+    unsigned int rango = (unsigned int)(s->cfg.maximo_kb - s->cfg.minimo_kb) + 1;
+
+    Archivo a = {
+        .id = s->siguiente_id++,
+        .tamano_kb = s->cfg.minimo_kb + (int)((unsigned int)rand_r(seed) % rango),
+    };
+
+    // reserva el lugar en la tabla antes de modificar el disco
+    if (!asegurar_capacidad(s)) {
+        fputs("no se pudo reservar memoria para la tabla de archivos\n", stderr);
+        terminar(s, FIN_ERROR, segundo);
+        return;
+    }
+
+    Resultado r = asignar_archivo(m, &s->disco, &a);
+
+    printf("[t=%3ds] CREAR archivo %d (%c) de %d KB: %u bloque%s de datos", segundo, a.id,
+           disco_simbolo(a.id, BLOQUE_DATOS), a.tamano_kb, (unsigned)a.bloques_datos,
+           plural(a.bloques_datos));
+    if (m == INDEXADA) {
+        printf(" + %u bloque%s indice", (unsigned)a.bloques_indice,
+               plural(a.bloques_indice));
+    }
+    putchar('\n');
+
+    if (r == ASIGNADO) {
+        s->archivos[s->cantidad++] = a;
+        s->creados++;
+        fputs("          bloques: ", stdout);
+        mostrar_bloques(m, &s->disco, &a);
+        mostrar_estado_disco(s);
+        return;
+    }
+
+    // el archivo no cabe: se registra el motivo y termina la simulacion
+    s->rechazado = a;
+    disco_huecos(&s->disco, &s->huecos_fin);
+    uint32_t necesarios = a.bloques_datos + a.bloques_indice;
+
+    if (r == SIN_HUECO_CONTIGUO) {
+        printf("          no cabe: hay %u bloques libres, pero el mayor hueco contiguo "
+               "tiene %u\n", (unsigned)s->huecos_fin.libres,
+               (unsigned)s->huecos_fin.mayor_hueco);
+        terminar(s, FIN_FRAGMENTACION, segundo);
+    } else if (r == SIN_ESPACIO) {
+        printf("          no cabe: necesita %u bloques y solo quedan %u libres\n",
+               (unsigned)necesarios, (unsigned)s->huecos_fin.libres);
+        terminar(s, FIN_SIN_ESPACIO, segundo);
+    } else {
+        fputs("no se pudo reservar memoria para los bloques indice\n", stderr);
+        terminar(s, FIN_ERROR, segundo);
+    }
+}
+
+
+// Hilos
+
+// Crea un archivo en t = 0 y luego cada INTERVALO_CREACION segundos
+static void *hilo_creador(void *arg) {
+    Simulacion *s = arg;
+    unsigned int seed = s->cfg.seed;
+
+    pthread_mutex_lock(&s->mutex);
+    for (int k = 0; esperar_hasta(s, k * INTERVALO_CREACION); k++) {
+        evento_crear(s, k * INTERVALO_CREACION, &seed);
+        fflush(stdout);
+    }
+    pthread_mutex_unlock(&s->mutex);
+    return NULL;
+}
+
+// Espera Ctrl+C con sigwait() y termina la simulacion de forma ordenada
+static void *hilo_senales(void *arg) {
+    Simulacion *s = arg;
+    sigset_t senales;
+    int senal;
+
+    sigemptyset(&senales);
+    sigaddset(&senales, SIGINT);
+    if (sigwait(&senales, &senal) != 0) {
+        return NULL;
+    }
+
+    // desde aqui no se cancela, para no terminar con el mutex tomado
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+
+    pthread_mutex_lock(&s->mutex);
+    if (!s->terminada) {
+        int segundo = segundos_transcurridos(s);
+        printf("\n[t=%3ds] Ctrl+C recibido: se termina la simulacion\n", segundo);
+        terminar(s, FIN_INTERRUPCION, segundo);
+        fflush(stdout);
+    }
+    pthread_mutex_unlock(&s->mutex);
+    return NULL;
+}
+
+
+// Interfaz
+
+bool simulacion_iniciar(Simulacion *s, const Config *cfg) {
+    memset(s, 0, sizeof *s);
+    s->cfg = *cfg;
+    s->siguiente_id = 1;
+    s->razon = FIN_NINGUNO;
+
+    if (!disco_crear(&s->disco, cfg)) {
+        return false;
+    }
+
+    s->archivos = malloc(CAPACIDAD_INICIAL * sizeof *s->archivos);
+    if (s->archivos == NULL) {
+        disco_destruir(&s->disco);
+        return false;
+    }
+    s->capacidad = CAPACIDAD_INICIAL;
+
+    // la variable de condicion mide el tiempo con el reloj monotono, que no cambia
+    // si se ajusta la hora del sistema
+    pthread_condattr_t atributos;
+    bool ok = pthread_condattr_init(&atributos) == 0;
+    ok = ok && pthread_condattr_setclock(&atributos, CLOCK_MONOTONIC) == 0;
+    ok = ok && pthread_cond_init(&s->cond_fin, &atributos) == 0;
+    pthread_condattr_destroy(&atributos);
+
+    if (!ok) {
+        free(s->archivos);
+        disco_destruir(&s->disco);
+        return false;
+    }
+    if (pthread_mutex_init(&s->mutex, NULL) != 0) {
+        pthread_cond_destroy(&s->cond_fin);
+        free(s->archivos);
+        disco_destruir(&s->disco);
+        return false;
+    }
+    return true;
+}
+
+bool simulacion_ejecutar(Simulacion *s) {
+    // SIGINT se bloquea antes de crear los hilos, asi todos la heredan bloqueada y
+    // solo la recibe el hilo de señales mediante sigwait()
+    sigset_t senales;
+    sigemptyset(&senales);
+    sigaddset(&senales, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &senales, NULL);
+
+    printf("\nse crea un archivo cada %d s (Ctrl+C para terminar antes)\n\n",
+           INTERVALO_CREACION);
+    fflush(stdout);
+
+    clock_gettime(CLOCK_MONOTONIC, &s->inicio);
+
+    pthread_t senal;
+    bool hay_senales = pthread_create(&senal, NULL, hilo_senales, s) == 0;
+    if (!hay_senales) {
+        fputs("aviso: no se pudo crear el hilo de señales, Ctrl+C no tendra efecto\n",
+              stderr);
+    }
+
+    void *(*funciones[])(void *) = {hilo_creador};
+    enum { CANTIDAD_HILOS = sizeof funciones / sizeof funciones[0] };
+    pthread_t hilos[CANTIDAD_HILOS];
+    int creados = 0;
+
+    for (int i = 0; i < CANTIDAD_HILOS; i++) {
+        if (pthread_create(&hilos[i], NULL, funciones[i], s) != 0) {
+            fputs("no se pudo crear un hilo de la simulacion\n", stderr);
+            pthread_mutex_lock(&s->mutex);
+            terminar(s, FIN_ERROR, segundos_transcurridos(s));
+            pthread_mutex_unlock(&s->mutex);
+            break;
+        }
+        creados++;
+    }
+
+    for (int i = 0; i < creados; i++) {
+        pthread_join(hilos[i], NULL);
+    }
+
+    // sigwait() es un punto de cancelacion, asi que el hilo de señales termina aunque
+    // nadie haya presionado Ctrl+C. SIGINT queda bloqueada hasta el final del programa
+    // para que un segundo Ctrl+C no corte el resumen.
+    if (hay_senales) {
+        pthread_cancel(senal);
+        pthread_join(senal, NULL);
+    }
+
+    return s->razon != FIN_ERROR;
+}
+
+static const char *texto_razon(RazonFin razon) {
+    switch (razon) {
+    case FIN_SIN_ESPACIO:   return "no hay espacio suficiente para un archivo nuevo";
+    case FIN_FRAGMENTACION: return "la fragmentacion externa impide asignar un archivo "
+                                   "contiguo";
+    case FIN_INTERRUPCION:  return "interrumpida por el usuario (Ctrl+C)";
+    case FIN_ERROR:         return "error durante la ejecucion";
+    case FIN_NINGUNO:       break;
+    }
+    return "sin terminar";
+}
+
+void simulacion_mostrar_resumen(const Simulacion *s) {
+    puts("\nfin de la simulacion");
+    printf("motivo: %s\n", texto_razon(s->razon));
+    printf("duracion: %d s\n", s->segundo_fin);
+
+    if (s->razon == FIN_SIN_ESPACIO || s->razon == FIN_FRAGMENTACION) {
+        const Archivo *a = &s->rechazado;
+        printf("archivo rechazado: archivo %d de %d KB, necesitaba %u bloques "
+               "(libres: %u, mayor hueco: %u)\n", a->id, a->tamano_kb,
+               (unsigned)(a->bloques_datos + a->bloques_indice),
+               (unsigned)s->huecos_fin.libres, (unsigned)s->huecos_fin.mayor_hueco);
+    }
+
+    printf("archivos creados: %d\n", s->creados);
+    printf("archivos en disco: %zu\n", s->cantidad);
+
+    // seguimiento de los bloques de cada archivo que sigue en el disco
+    puts("\ntabla de archivos en disco:");
+    for (size_t i = 0; i < s->cantidad && i < MAX_TABLA; i++) {
+        const Archivo *a = &s->archivos[i];
+        printf("  archivo %3d (%c) %6d KB: ", a->id, disco_simbolo(a->id, BLOQUE_DATOS),
+               a->tamano_kb);
+        mostrar_bloques(s->cfg.mecanismo, &s->disco, a);
+    }
+    if (s->cantidad > MAX_TABLA) {
+        printf("  ... y %zu archivos mas\n", s->cantidad - MAX_TABLA);
+    }
+    disco_mostrar_mapa(&s->disco);
+}
+
+void simulacion_destruir(Simulacion *s) {
+    pthread_mutex_destroy(&s->mutex);
+    pthread_cond_destroy(&s->cond_fin);
+    free(s->archivos);
+    s->archivos = NULL;
+    disco_destruir(&s->disco);
+}

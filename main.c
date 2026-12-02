@@ -1,15 +1,33 @@
 #include <stdio.h>
+#include <time.h>
 
-#include "asignacion.h"
 #include "config.h"
-#include "disco.h"
+#include "simulacion.h"
 
 #define RET_OK 0
 #define RET_ERROR 1
 #define RET_ENTRADA 2
 
-int main(void) {
+static void uso(const char *programa) {
+    fprintf(stderr, "uso: %s [semilla]\n", programa);
+    fputs("  semilla: entero entre 0 y 2147483647 para repetir una ejecucion\n", stderr);
+    fputs("  los demas parametros se ingresan por la entrada estandar\n", stderr);
+}
+
+int main(int argc, char *argv[]) {
     Config cfg;
+
+    if (argc > 2) {
+        uso(argv[0]);
+        return RET_ENTRADA;
+    }
+
+    // sin semilla se usa la hora actual, que se muestra para poder repetir la ejecucion
+    cfg.seed = (unsigned int)time(NULL);
+    if (argc == 2 && !config_leer_seed(argv[1], &cfg.seed)) {
+        uso(argv[0]);
+        return RET_ENTRADA;
+    }
 
     if (!config_leer(&cfg)) {
         fputs("\nla entrada termino antes de completar la configuracion\n", stderr);
@@ -17,36 +35,15 @@ int main(void) {
     }
     config_mostrar(&cfg);
 
-    Disco disco;
-    if (!disco_crear(&disco, &cfg)) {
-        fputs("no se pudo reservar memoria para el disco\n", stderr);
+    Simulacion sim;
+    if (!simulacion_iniciar(&sim, &cfg)) {
+        fputs("no se pudo reservar la memoria de la simulacion\n", stderr);
         return RET_ERROR;
     }
 
-    // usa el tamaño maximo para repetir la prueba con los mismos datos
-    Archivo archivo = {.id = 1, .tamano_kb = cfg.maximo_kb};
-    Resultado r = asignar_archivo(cfg.mecanismo, &disco, &archivo);
+    bool ok = simulacion_ejecutar(&sim);
+    simulacion_mostrar_resumen(&sim);
+    simulacion_destruir(&sim);
 
-    if (r == ASIGNADO) {
-        printf("archivo de prueba: %d KB en %u bloques de datos y %u bloques indice\n",
-               archivo.tamano_kb, (unsigned)archivo.bloques_datos,
-               (unsigned)archivo.bloques_indice);
-        fputs("bloques: ", stdout);
-        mostrar_bloques(cfg.mecanismo, &disco, &archivo);
-    } else if (r == SIN_MEMORIA) {
-        fputs("no se pudo reservar memoria para los bloques indice\n", stderr);
-    } else if (r == SIN_HUECO_CONTIGUO) {
-        puts("no hay un tramo contiguo suficiente para el archivo de prueba");
-    } else {
-        puts("no hay suficientes bloques libres para el archivo de prueba");
-    }
-
-    EstadoHuecos huecos;
-    disco_huecos(&disco, &huecos);
-    printf("bloques libres: %u | huecos: %u | mayor hueco: %u bloques\n",
-           (unsigned)huecos.libres, (unsigned)huecos.huecos, (unsigned)huecos.mayor_hueco);
-    disco_mostrar_mapa(&disco);
-
-    disco_destruir(&disco);
-    return RET_OK;
+    return ok ? RET_OK : RET_ERROR;
 }

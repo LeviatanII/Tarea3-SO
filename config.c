@@ -135,7 +135,6 @@ static bool pedir_tamano_archivo(const char *mensaje, const Config *cfg,
 }
 
 bool config_leer(Config *cfg) {
-
     if (!pedir_entero("tamaño del disco (MB): ", 1, INT_MAX, &cfg->disco_mb)) {
         return false;
     }
@@ -170,6 +169,16 @@ bool config_leer(Config *cfg) {
     return true;
 }
 
+bool config_leer_seed(const char *texto, unsigned int *seed) {
+    int valor;
+
+    if (!texto_a_entero(texto, 0, INT_MAX, &valor)) {
+        return false;
+    }
+    *seed = (unsigned int)valor;
+    return true;
+}
+
 const char *mecanismo_nombre(Mecanismo m) {
     switch (m) {
     case CONTIGUA: return "contigua";
@@ -184,4 +193,5 @@ void config_mostrar(const Config *cfg) {
            cfg->disco_mb, cfg->total_bloques, cfg->bloque_kb);
     printf("mecanismo: %s\n", mecanismo_nombre(cfg->mecanismo));
     printf("archivos: entre %d y %d KB\n", cfg->minimo_kb, cfg->maximo_kb);
+    printf("semilla: %u\n", cfg->seed);
 }
