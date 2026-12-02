@@ -17,7 +17,9 @@
 #endif
 
 // Tiempos del enunciado, en segundos de la simulacion
-#define INTERVALO_CREACION 2
+#define INTERVALO_CREACION    2
+#define INICIO_PERIODICOS     30   // desde aqui se eliminan archivos y se accede a ellos
+#define INTERVALO_ELIMINACION 5
 
 // Archivos que se muestran como maximo en la tabla final
 #define MAX_TABLA 40
@@ -42,6 +44,7 @@ typedef struct {
 
     // contadores de la simulacion
     int creados;
+    int eliminados;
 
     // archivo que no se pudo asignar y estado de los huecos en ese momento
     Archivo      rechazado;

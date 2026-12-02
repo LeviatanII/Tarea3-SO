@@ -45,6 +45,9 @@ uint64_t bloques_necesarios(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_
 // Calcula los bloques del archivo y lo guarda en el disco con el mecanismo elegido
 Resultado asignar_archivo(Mecanismo m, Disco *disco, Archivo *archivo);
 
+// Libera todos los bloques de un archivo con el mecanismo elegido
+void liberar_archivo(Mecanismo m, Disco *disco, const Archivo *archivo);
+
 // Muestra los bloques que ocupa un archivo
 void mostrar_bloques(Mecanismo m, const Disco *disco, const Archivo *archivo);
 
@@ -62,14 +65,17 @@ void secuencia_terminar(Secuencia *s);
 
 // contigua.c
 Resultado contigua_asignar(Disco *disco, Archivo *archivo);
+void contigua_liberar(Disco *disco, const Archivo *archivo);
 void contigua_mostrar(const Disco *disco, const Archivo *archivo);
 
 // enlazada.c
 Resultado enlazada_asignar(Disco *disco, Archivo *archivo);
+void enlazada_liberar(Disco *disco, const Archivo *archivo);
 void enlazada_mostrar(const Disco *disco, const Archivo *archivo);
 
 // indexada.c
 Resultado indexada_asignar(Disco *disco, Archivo *archivo);
+void indexada_liberar(Disco *disco, const Archivo *archivo);
 void indexada_mostrar(const Disco *disco, const Archivo *archivo);
 
 #endif

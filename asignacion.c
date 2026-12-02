@@ -63,6 +63,14 @@ Resultado asignar_archivo(Mecanismo m, Disco *disco, Archivo *archivo) {
     return SIN_ESPACIO;
 }
 
+void liberar_archivo(Mecanismo m, Disco *disco, const Archivo *archivo) {
+    switch (m) {
+    case CONTIGUA: contigua_liberar(disco, archivo); break;
+    case ENLAZADA: enlazada_liberar(disco, archivo); break;
+    case INDEXADA: indexada_liberar(disco, archivo); break;
+    }
+}
+
 void mostrar_bloques(Mecanismo m, const Disco *disco, const Archivo *archivo) {
     switch (m) {
     case CONTIGUA: contigua_mostrar(disco, archivo); break;

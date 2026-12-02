@@ -78,6 +78,24 @@ Resultado indexada_asignar(Disco *disco, Archivo *archivo) {
     return ASIGNADO;
 }
 
+void indexada_liberar(Disco *disco, const Archivo *archivo) {
+    uint32_t bloque_indice = archivo->primer_bloque;
+    while (bloque_indice != SIN_BLOQUE) {
+        const BloqueIndice *bi = disco->indice[bloque_indice];
+
+        // primero libera los bloques de datos a los que apunta este bloque indice
+        for (uint32_t e = 0; e < bi->cantidad; e++) {
+            disco_liberar(disco, bi->datos[e]);
+        }
+
+        // lee el enlace antes de liberar el bloque indice, porque liberar borra
+        // su contenido
+        uint32_t siguiente = bi->siguiente;
+        disco_liberar(disco, bloque_indice);
+        bloque_indice = siguiente;
+    }
+}
+
 void indexada_mostrar(const Disco *disco, const Archivo *archivo) {
     // recorre los bloques indice del archivo siguiendo el enlace de la ultima entrada
     uint32_t bloque_indice = archivo->primer_bloque;

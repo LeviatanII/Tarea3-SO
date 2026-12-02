@@ -29,6 +29,16 @@ Resultado enlazada_asignar(Disco *disco, Archivo *archivo) {
     return ASIGNADO;
 }
 
+void enlazada_liberar(Disco *disco, const Archivo *archivo) {
+    // lee el puntero de cada bloque antes de liberarlo, porque liberar lo borra
+    uint32_t bloque = archivo->primer_bloque;
+    while (bloque != SIN_BLOQUE) {
+        uint32_t siguiente = disco->siguiente[bloque];
+        disco_liberar(disco, bloque);
+        bloque = siguiente;
+    }
+}
+
 void enlazada_mostrar(const Disco *disco, const Archivo *archivo) {
     // sigue los punteros desde el primer bloque hasta la marca de fin
     Secuencia s;

@@ -89,6 +89,14 @@ static bool asegurar_capacidad(Simulacion *s) {
     return true;
 }
 
+// Quita de la tabla el archivo de la posicion i. Los archivos siguientes se desplazan
+// una posicion, asi la tabla se mantiene ordenada por numero de archivo.
+static void quitar_archivo(Simulacion *s, size_t i) {
+    memmove(&s->archivos[i], &s->archivos[i + 1],
+            (s->cantidad - i - 1) * sizeof *s->archivos);
+    s->cantidad--;
+}
+
 // Muestra la ocupacion del disco, sus huecos y, si es pequeño, el mapa
 static void mostrar_estado_disco(const Simulacion *s) {
     EstadoHuecos h;
@@ -160,6 +168,31 @@ static void evento_crear(Simulacion *s, int segundo, unsigned int *seed) {
     }
 }
 
+static void evento_eliminar(Simulacion *s, int segundo, unsigned int *seed) {
+    if (s->cantidad == 0) {
+        printf("[t=%3ds] ELIMINAR: no hay archivos en el disco\n", segundo);
+        return;
+    }
+
+    // elige un archivo al azar entre los que existen en el disco
+    size_t i = (size_t)rand_r(seed) % s->cantidad;
+    Archivo a = s->archivos[i];
+    uint32_t total = a.bloques_datos + a.bloques_indice;
+
+    printf("[t=%3ds] ELIMINAR archivo %d (%c) de %d KB: libera %u bloque%s\n", segundo,
+           a.id, disco_simbolo(a.id, BLOQUE_DATOS), a.tamano_kb, (unsigned)total,
+           plural(total));
+
+    // muestra los bloques antes de liberarlos, porque liberar borra los punteros
+    fputs("          bloques: ", stdout);
+    mostrar_bloques(s->cfg.mecanismo, &s->disco, &a);
+
+    liberar_archivo(s->cfg.mecanismo, &s->disco, &a);
+    quitar_archivo(s, i);
+    s->eliminados++;
+    mostrar_estado_disco(s);
+}
+
 
 // Hilos
 
@@ -171,6 +204,24 @@ static void *hilo_creador(void *arg) {
     pthread_mutex_lock(&s->mutex);
     for (int k = 0; esperar_hasta(s, k * INTERVALO_CREACION); k++) {
         evento_crear(s, k * INTERVALO_CREACION, &seed);
+        fflush(stdout);
+    }
+    pthread_mutex_unlock(&s->mutex);
+    return NULL;
+}
+
+// Desde INICIO_PERIODICOS elimina un archivo cada INTERVALO_ELIMINACION segundos
+static void *hilo_eliminador(void *arg) {
+    Simulacion *s = arg;
+    unsigned int seed = s->cfg.seed + 1;
+
+    pthread_mutex_lock(&s->mutex);
+    for (int k = 0; ; k++) {
+        int segundo = INICIO_PERIODICOS + k * INTERVALO_ELIMINACION;
+        if (!esperar_hasta(s, segundo)) {
+            break;
+        }
+        evento_eliminar(s, segundo, &seed);
         fflush(stdout);
     }
     pthread_mutex_unlock(&s->mutex);
@@ -253,8 +304,9 @@ bool simulacion_ejecutar(Simulacion *s) {
     sigaddset(&senales, SIGINT);
     pthread_sigmask(SIG_BLOCK, &senales, NULL);
 
-    printf("\nse crea un archivo cada %d s (Ctrl+C para terminar antes)\n\n",
-           INTERVALO_CREACION);
+    printf("\nse crea un archivo cada %d s y desde t = %d s se elimina uno cada %d s "
+           "(Ctrl+C para terminar antes)\n\n",
+           INTERVALO_CREACION, INICIO_PERIODICOS, INTERVALO_ELIMINACION);
     fflush(stdout);
 
     clock_gettime(CLOCK_MONOTONIC, &s->inicio);
@@ -266,7 +318,7 @@ bool simulacion_ejecutar(Simulacion *s) {
               stderr);
     }
 
-    void *(*funciones[])(void *) = {hilo_creador};
+    void *(*funciones[])(void *) = {hilo_creador, hilo_eliminador};
     enum { CANTIDAD_HILOS = sizeof funciones / sizeof funciones[0] };
     pthread_t hilos[CANTIDAD_HILOS];
     int creados = 0;
@@ -323,6 +375,7 @@ void simulacion_mostrar_resumen(const Simulacion *s) {
     }
 
     printf("archivos creados: %d\n", s->creados);
+    printf("archivos eliminados: %d\n", s->eliminados);
     printf("archivos en disco: %zu\n", s->cantidad);
 
     // seguimiento de los bloques de cada archivo que sigue en el disco

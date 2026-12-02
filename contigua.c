@@ -32,6 +32,14 @@ Resultado contigua_asignar(Disco *disco, Archivo *archivo) {
     return SIN_HUECO_CONTIGUO;
 }
 
+void contigua_liberar(Disco *disco, const Archivo *archivo) {
+    // el tramo completo queda libre y puede unirse con los huecos vecinos
+    uint32_t fin = archivo->primer_bloque + archivo->bloques_datos;
+    for (uint32_t b = archivo->primer_bloque; b < fin; b++) {
+        disco_liberar(disco, b);
+    }
+}
+
 void contigua_mostrar(const Disco *disco, const Archivo *archivo) {
     (void)disco;
 
