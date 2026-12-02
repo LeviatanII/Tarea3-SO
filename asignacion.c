@@ -20,22 +20,45 @@ uint64_t bytes_utiles_bloque(Mecanismo m, uint64_t bytes_bloque) {
     return bytes_bloque;
 }
 
+uint64_t datos_por_indice(uint64_t bytes_bloque) {
+    return bytes_bloque / BYTES_PUNTERO - 1;
+}
+
+void calcular_necesidad(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_bloque,
+                        uint64_t *datos, uint64_t *indice) {
+    *datos = calcular_bloques(bytes_archivo, bytes_utiles_bloque(m, bytes_bloque));
+    *indice = 0;
+
+    // cada bloque indice apunta a lo mas a datos_por_indice bloques de datos
+    if (m == INDEXADA) {
+        *indice = calcular_bloques(*datos, datos_por_indice(bytes_bloque));
+    }
+}
+
 uint64_t bloques_necesarios(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_bloque) {
-    return calcular_bloques(bytes_archivo, bytes_utiles_bloque(m, bytes_bloque));
+    uint64_t datos;
+    uint64_t indice;
+
+    calcular_necesidad(m, bytes_archivo, bytes_bloque, &datos, &indice);
+    return datos + indice;
 }
 
 Resultado asignar_archivo(Mecanismo m, Disco *disco, Archivo *archivo) {
     uint64_t bytes_archivo = (uint64_t)archivo->tamano_kb * 1024;
+    uint64_t datos;
+    uint64_t indice;
 
-    archivo->bloques_datos = (uint32_t)bloques_necesarios(m, bytes_archivo,
-                                                          disco->bytes_bloque);
-    archivo->bloques_indice = 0;
+    // la configuracion garantiza que el archivo cabe en el disco vacio, por lo que
+    // ambas cantidades caben en 32 bits
+    calcular_necesidad(m, bytes_archivo, disco->bytes_bloque, &datos, &indice);
+    archivo->bloques_datos = (uint32_t)datos;
+    archivo->bloques_indice = (uint32_t)indice;
     archivo->primer_bloque = SIN_BLOQUE;
 
     switch (m) {
     case CONTIGUA: return contigua_asignar(disco, archivo);
     case ENLAZADA: return enlazada_asignar(disco, archivo);
-    case INDEXADA: break;
+    case INDEXADA: return indexada_asignar(disco, archivo);
     }
     return SIN_ESPACIO;
 }
@@ -44,7 +67,7 @@ void mostrar_bloques(Mecanismo m, const Disco *disco, const Archivo *archivo) {
     switch (m) {
     case CONTIGUA: contigua_mostrar(disco, archivo); break;
     case ENLAZADA: enlazada_mostrar(disco, archivo); break;
-    case INDEXADA: break;
+    case INDEXADA: indexada_mostrar(disco, archivo); break;
     }
 }
 

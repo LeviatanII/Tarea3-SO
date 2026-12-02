@@ -13,6 +13,7 @@ typedef struct {
     int      tamano_kb;       // tamaño del archivo
     uint32_t primer_bloque;   // contigua: inicio del tramo
                               // enlazada: primer bloque de la cadena
+                              // indexada: primer bloque indice
     uint32_t bloques_datos;   // bloques con datos del archivo
     uint32_t bloques_indice;  // bloques indice (solo indexada)
 } Archivo;
@@ -20,7 +21,8 @@ typedef struct {
 typedef enum {
     ASIGNADO,            // el archivo quedo guardado en el disco
     SIN_ESPACIO,         // no hay suficientes bloques libres
-    SIN_HUECO_CONTIGUO   // hay bloques libres, pero ningun tramo contiguo alcanza
+    SIN_HUECO_CONTIGUO,  // hay bloques libres, pero ningun tramo contiguo alcanza
+    SIN_MEMORIA          // no se pudo reservar la memoria de los bloques indice
 } Resultado;
 
 // Calcula los bloques de bytes_utiles necesarios para guardar bytes_archivo,
@@ -29,6 +31,13 @@ uint64_t calcular_bloques(uint64_t bytes_archivo, uint64_t bytes_utiles);
 
 // Bytes de cada bloque que quedan para datos segun el mecanismo
 uint64_t bytes_utiles_bloque(Mecanismo m, uint64_t bytes_bloque);
+
+// Punteros a datos que guarda cada bloque indice: todos menos el enlace
+uint64_t datos_por_indice(uint64_t bytes_bloque);
+
+// Calcula los bloques de datos y los bloques indice que necesita un archivo
+void calcular_necesidad(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_bloque,
+                        uint64_t *datos, uint64_t *indice);
 
 // Calcula el total de bloques que ocupa un archivo segun el mecanismo
 uint64_t bloques_necesarios(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_bloque);
@@ -58,5 +67,9 @@ void contigua_mostrar(const Disco *disco, const Archivo *archivo);
 // enlazada.c
 Resultado enlazada_asignar(Disco *disco, Archivo *archivo);
 void enlazada_mostrar(const Disco *disco, const Archivo *archivo);
+
+// indexada.c
+Resultado indexada_asignar(Disco *disco, Archivo *archivo);
+void indexada_mostrar(const Disco *disco, const Archivo *archivo);
 
 #endif

@@ -17,10 +17,6 @@ int main(void) {
     }
     config_mostrar(&cfg);
 
-    if (cfg.mecanismo == INDEXADA) {
-        return RET_OK;
-    }
-
     Disco disco;
     if (!disco_crear(&disco, &cfg)) {
         fputs("no se pudo reservar memoria para el disco\n", stderr);
@@ -32,10 +28,13 @@ int main(void) {
     Resultado r = asignar_archivo(cfg.mecanismo, &disco, &archivo);
 
     if (r == ASIGNADO) {
-        printf("archivo de prueba: %d KB en %u bloques\n", archivo.tamano_kb,
-               (unsigned)archivo.bloques_datos);
+        printf("archivo de prueba: %d KB en %u bloques de datos y %u bloques indice\n",
+               archivo.tamano_kb, (unsigned)archivo.bloques_datos,
+               (unsigned)archivo.bloques_indice);
         fputs("bloques: ", stdout);
         mostrar_bloques(cfg.mecanismo, &disco, &archivo);
+    } else if (r == SIN_MEMORIA) {
+        fputs("no se pudo reservar memoria para los bloques indice\n", stderr);
     } else if (r == SIN_HUECO_CONTIGUO) {
         puts("no hay un tramo contiguo suficiente para el archivo de prueba");
     } else {

@@ -9,7 +9,7 @@
 // Bytes que ocupa un puntero a otro bloque dentro del disco
 #define BYTES_PUNTERO 4
 
-// Puntero vacio. En la enlazada marca el fin de la cadena.
+// Puntero vacio. Marca el fin de una cadena de bloques o de bloques indice.
 #define SIN_BLOQUE UINT32_MAX
 
 // El mapa del disco solo se muestra si el disco tiene a lo mas esta cantidad de bloques
@@ -22,6 +22,15 @@ typedef enum {
     BLOQUE_INDICE
 } TipoBloque;
 
+// Contenido de un bloque indice. Tiene espacio para punteros_por_indice punteros:
+// la ultima entrada se reserva para enlazar el siguiente bloque indice del archivo
+// y las demas apuntan a bloques de datos. Solo se guardan las entradas usadas.
+typedef struct {
+    uint32_t  cantidad;   // punteros a datos usados en este bloque indice
+    uint32_t *datos;      // punteros a los bloques de datos, en orden logico
+    uint32_t  siguiente;  // ultima entrada: siguiente bloque indice o SIN_BLOQUE
+} BloqueIndice;
+
 typedef struct {
     uint32_t       total_bloques;   // bloques completos del disco
     uint32_t       bloques_libres;  // bloques sin asignar
@@ -29,6 +38,8 @@ typedef struct {
     unsigned char *tipo;            // TipoBloque de cada bloque
     int           *dueno;           // id del archivo de cada bloque, 0 si esta libre
     uint32_t      *siguiente;       // enlazada: puntero guardado en cada bloque
+    BloqueIndice **indice;          // indexada: contenido de cada bloque indice
+    uint64_t       punteros_por_indice; // punteros que caben en un bloque
 } Disco;
 
 // Resumen de los tramos de bloques libres del disco
@@ -49,7 +60,7 @@ void disco_destruir(Disco *disco);
 // Marca un bloque libre como ocupado por un archivo
 void disco_ocupar(Disco *disco, uint32_t bloque, TipoBloque tipo, int dueno);
 
-// Marca un bloque ocupado como libre
+// Marca un bloque ocupado como libre. Si era un bloque indice, borra su contenido.
 void disco_liberar(Disco *disco, uint32_t bloque);
 
 // Busca el primer bloque libre desde la posicion indicada.

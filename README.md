@@ -10,14 +10,14 @@ El programa lee y valida la configuración ingresada por el usuario. Luego calcu
 
 Los bloques se numeran desde cero. Para cada bloque el disco registra si está libre, si guarda datos o si es un bloque índice, y a qué archivo pertenece. Así se puede saber en todo momento qué bloques ocupa cada archivo y dónde están.
 
-En la asignación contigua, el programa busca el primer tramo de bloques libres consecutivos donde quepa el archivo. En la asignación enlazada, ocupa los primeros bloques libres que encuentra y registra en cada uno el puntero al siguiente bloque de la cadena.
+En la asignación contigua, el programa busca el primer tramo de bloques libres consecutivos donde quepa el archivo. En la asignación enlazada, ocupa los primeros bloques libres que encuentra y registra en cada uno el puntero al siguiente bloque de la cadena. En la asignación indexada, cada archivo tiene uno o más bloques índice con los punteros a sus bloques de datos.
 
 ## Compilación
 
 Desde la raíz del repositorio, compilar con las opciones indicadas en la pauta:
 
 ```bash
-gcc -Wall -Wextra -std=c17 main.c config.c disco.c asignacion.c contigua.c enlazada.c -o simulador -lpthread
+gcc -Wall -Wextra -std=c17 main.c config.c disco.c asignacion.c contigua.c enlazada.c indexada.c -o simulador -lpthread
 ```
 
 El código compila sin advertencias con estas opciones.
@@ -36,7 +36,7 @@ El programa solicita los siguientes datos. Se ingresa un valor por línea, en el
 4. Tamaño mínimo de los archivos en KB.
 5. Tamaño máximo de los archivos en KB.
 
-Las opciones contigua y enlazada prueban la asignación con un archivo del tamaño máximo ingresado. La opción indexada muestra el resumen de la configuración.
+Después de mostrar el resumen de la configuración, el programa prueba la asignación con un archivo del tamaño máximo ingresado.
 
 ## Validación de parámetros
 
@@ -57,10 +57,11 @@ El disco se representa con la estructura `Disco`, que guarda la cantidad total d
 - `tipo` indica si el bloque está libre (`BLOQUE_LIBRE`), guarda datos (`BLOQUE_DATOS`) o es un bloque índice (`BLOQUE_INDICE`).
 - `dueno` guarda el identificador del archivo que ocupa el bloque, o `0` si está libre. Los archivos se numeran desde `1`.
 - `siguiente` solo existe en el modo enlazado y representa el puntero que cada bloque guarda al final de su espacio. Contiene el número del siguiente bloque de la cadena o `SIN_BLOQUE` en el último.
+- `indice` solo existe en el modo indexado. Para cada bloque índice guarda su contenido (`BloqueIndice`): los punteros a los bloques de datos y el enlace al siguiente bloque índice. En los demás bloques vale `NULL`.
 
 Los arreglos se reservan con `calloc()`, por lo que al comenzar todos los bloques quedan libres y sin dueño. Solo `disco_ocupar()` y `disco_liberar()` cambian el estado de un bloque, y ambas mantienen actualizado el contador de bloques libres.
 
-Cada archivo se describe con la estructura `Archivo`, que corresponde a su entrada en el directorio: identificador, tamaño, primer bloque y cantidad de bloques de datos e índice. En la asignación contigua el primer bloque y la cantidad de bloques bastan para conocer todo el tramo. En la enlazada, el primer bloque permite recorrer la cadena siguiendo los punteros.
+Cada archivo se describe con la estructura `Archivo`, que corresponde a su entrada en el directorio: identificador, tamaño, primer bloque y cantidad de bloques de datos e índice. En la asignación contigua el primer bloque y la cantidad de bloques bastan para conocer todo el tramo. En la enlazada, el primer bloque permite recorrer la cadena siguiendo los punteros. En la indexada, el primer bloque es el primer bloque índice del archivo.
 
 ### Punteros entre bloques
 
@@ -74,11 +75,33 @@ En el modo enlazado, cada bloque reserva 4 bytes para el puntero, por lo que el 
 
 ### Mapa del disco
 
-Si el disco tiene como máximo 256 bloques, el programa muestra un mapa con una fila por cada 64 bloques. Cada fila comienza con el número de su primer bloque, y el mapa se muestra con sangría para separarlo del resto de los mensajes. Un punto representa un bloque libre y una letra mayúscula representa un bloque de datos del archivo con esa letra: el archivo 1 es `A`, el 2 es `B` y así sucesivamente. Después del archivo 26 las letras se repiten.
+Si el disco tiene como máximo 256 bloques, el programa muestra un mapa con una fila por cada 64 bloques. Cada fila comienza con el número de su primer bloque, y el mapa se muestra con sangría para separarlo del resto de los mensajes. Un punto representa un bloque libre y una letra mayúscula representa un bloque de datos del archivo con esa letra: el archivo 1 es `A`, el 2 es `B` y así sucesivamente. En el modo indexado, una letra minúscula representa un bloque índice del archivo con esa letra. Después del archivo 26 las letras se repiten.
 
 ```text
           mapa (. libre, letra = archivo dueño del bloque):
         0 AAAA............................................................
+```
+
+## Asignación indexada
+
+Cada bloque índice tiene espacio para `tamaño del bloque / 4` punteros. Por ejemplo, un bloque de 1 KB guarda 256 punteros y uno de 16 KB guarda 4096.
+
+Si un archivo necesita más bloques de datos de los que caben en un solo bloque índice, se utiliza el esquema enlazado descrito por Silberschatz: la última entrada de cada bloque índice se reserva para el puntero al siguiente bloque índice del archivo, y las demás entradas apuntan a bloques de datos. Así, cada bloque índice apunta a lo más a `tamaño del bloque / 4 - 1` bloques de datos, y el último bloque índice guarda `SIN_BLOQUE` en su enlace.
+
+La cantidad de bloques que necesita un archivo se calcula en dos pasos.
+
+1. Bloques de datos: el tamaño del archivo dividido por el tamaño del bloque, redondeado hacia arriba.
+2. Bloques índice: los bloques de datos divididos por los punteros a datos de cada bloque índice, redondeado hacia arriba.
+
+El archivo se asigna solo si la suma de ambos no supera los bloques libres. Cada bloque índice ocupa el primer bloque libre disponible y sus bloques de datos ocupan los siguientes bloques libres. Igual que en la enlazada, los bloques no necesitan ser consecutivos.
+
+Antes de tocar el disco se reserva la memoria para el contenido de todos los bloques índice. Si esa reserva falla, se libera lo reservado y se informa el error, por lo que el disco nunca queda con un archivo asignado a medias. En memoria solo se guardan las entradas usadas de cada bloque índice; las demás entradas existen en el disco simulado, pero no se utilizan.
+
+Con un disco de 1 MB, bloques de 1 KB y un archivo de 300 KB, el archivo necesita 300 bloques de datos y 2 bloques índice:
+
+```text
+archivo de prueba: 300 KB en 300 bloques de datos y 2 bloques indice
+bloques: indice 0 -> datos 1..255 | indice 256 -> datos 257..301
 ```
 
 ## Organización del código
@@ -91,6 +114,7 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `asignacion.c` y `asignacion.h` definen la estructura `Archivo`, los resultados posibles de una asignación, el cálculo de bloques necesarios y las funciones que eligen el mecanismo correspondiente.
 - `contigua.c` implementa la asignación contigua.
 - `enlazada.c` implementa la asignación enlazada.
+- `indexada.c` implementa la asignación indexada.
 
 ## Funciones implementadas
 
@@ -102,17 +126,19 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `config_leer()` solicita todos los parámetros en orden y calcula la cantidad de bloques completos del disco.
 - `mecanismo_nombre()` entrega el nombre de un mecanismo.
 - `config_mostrar()` muestra el resumen de la configuración: tamaño del disco, cantidad y tamaño de los bloques, mecanismo y rango de tamaños de los archivos.
-- `disco_crear()` reserva los arreglos `tipo` y `dueno` y, en el modo enlazado, el arreglo `siguiente`. Deja todos los bloques libres.
-- `disco_destruir()` libera la memoria del disco.
+- `disco_crear()` reserva los arreglos `tipo` y `dueno`, el arreglo `siguiente` en el modo enlazado y el arreglo `indice` en el modo indexado. Deja todos los bloques libres.
+- `disco_destruir()` libera la memoria del disco, incluido el contenido de los bloques índice de los archivos que siguen en él.
 - `disco_ocupar()` marca un bloque como ocupado por un archivo e indica si guarda datos o es un bloque índice.
-- `disco_liberar()` marca un bloque como libre y borra su puntero.
+- `disco_liberar()` marca un bloque como libre, borra su puntero y, si era un bloque índice, libera su contenido.
 - `disco_buscar_libre()` entrega el primer bloque libre a partir de una posición.
 - `disco_huecos()` cuenta los bloques libres, los huecos y el largo del mayor hueco.
 - `disco_simbolo()` entrega la letra con que se dibuja un bloque en el mapa.
 - `disco_mostrar_mapa()` dibuja el estado de cada bloque si el disco es pequeño.
 - `calcular_bloques()` divide el tamaño del archivo en bytes por el espacio útil de cada bloque y redondea hacia arriba.
 - `bytes_utiles_bloque()` entrega el espacio de un bloque disponible para datos. En la enlazada descuenta el puntero.
-- `bloques_necesarios()` calcula los bloques que ocupa un archivo según el mecanismo.
+- `datos_por_indice()` entrega los punteros a datos que caben en un bloque índice, descontando el enlace.
+- `calcular_necesidad()` calcula por separado los bloques de datos y los bloques índice que necesita un archivo.
+- `bloques_necesarios()` calcula el total de bloques que ocupa un archivo según el mecanismo.
 - `asignar_archivo()` calcula los bloques del archivo y llama a la función de asignación del mecanismo elegido.
 - `mostrar_bloques()` llama a la función que muestra los bloques de un archivo según el mecanismo.
 - `secuencia_iniciar()`, `secuencia_agregar()` y `secuencia_terminar()` imprimen una lista de bloques y agrupan los consecutivos con la forma `inicio..fin`. Por ejemplo, `0..3 -> 7 -> fin` representa la cadena `0 -> 1 -> 2 -> 3 -> 7 -> fin`.
@@ -120,6 +146,9 @@ El código se separa en módulos, de forma que cada mecanismo de asignación que
 - `contigua_mostrar()` muestra el inicio y el largo del tramo del archivo.
 - `enlazada_asignar()` comprueba que haya suficientes bloques libres, ocupa los primeros que encuentra y guarda en cada uno el puntero al siguiente.
 - `enlazada_mostrar()` parte del primer bloque y sigue los punteros hasta llegar al fin de la cadena.
+- `indexada_asignar()` reserva el contenido de los bloques índice, ocupa cada bloque índice y sus bloques de datos y enlaza los bloques índice entre sí.
+- `liberar_reservados()` libera los bloques índice reservados en memoria si la reserva falla a mitad de camino.
+- `indexada_mostrar()` recorre los bloques índice del archivo y muestra los bloques de datos a los que apunta cada uno.
 
 ## Pruebas de ejecución
 
@@ -135,6 +164,17 @@ bloques libres: 59 | huecos: 1 | mayor hueco: 59 bloques
         0 AAAAA...........................................................
 ```
 
+Con el mecanismo indexado, el archivo de 64 KB ocupa un bloque índice y 4 bloques de datos. En el mapa, el bloque índice aparece en minúscula.
+
+```text
+archivo de prueba: 64 KB en 4 bloques de datos y 1 bloques indice
+bloques: indice 0 -> datos 1..4
+          mapa (. libre, mayuscula = datos, minuscula = bloque indice):
+        0 aAAAA...........................................................
+```
+
+Para probar el límite del modo indexado, se configura un disco de 1 MB con bloques de 1 KB. Un archivo de 1020 KB necesita 1020 bloques de datos y 4 bloques índice, y ocupa exactamente los 1024 bloques. Un archivo de 1024 KB necesitaría 1029 bloques, por lo que el programa vuelve a pedir el tamaño máximo. Se verificó con `valgrind` que no quedan fugas de memoria.
+
 Para probar el límite de capacidad en modo enlazado, se configura un disco de 1 MB con bloques de 8 KB. Con 4 bytes de puntero, cada bloque guarda 8188 bytes de datos, por lo que un archivo de 1023 KB ocupa los 128 bloques disponibles. Si el tamaño máximo se cambia a 1024 KB, el programa informa que el archivo necesita 129 bloques y vuelve a pedir el valor.
 
 Para probar la validación se ingresaron textos, ceros, números negativos, números con letras, líneas vacías y una línea de 300 caracteres. En todos los casos el programa explicó el error y volvió a pedir el dato. También se probó un disco de 8192 MB: el programa exigió bloques de al menos 8 KB para no superar el máximo de bloques. Con un tamaño máximo de archivo de 2000 KB en un disco de 64 bloques, el programa indicó que el archivo necesita 126 bloques y volvió a pedir el valor.
@@ -142,7 +182,7 @@ Para probar la validación se ingresaron textos, ceros, números negativos, núm
 ## Códigos de retorno
 
 - `0` indica que la ejecución terminó correctamente.
-- `1` indica un error durante la ejecución, por ejemplo si no se pudo reservar la memoria del disco.
+- `1` indica un error durante la ejecución, por ejemplo si no se pudo reservar la memoria del disco o de los bloques índice.
 - `2` indica que la entrada terminó antes de completar la configuración.
 
 ## Avances
@@ -153,3 +193,4 @@ Para probar la validación se ingresaron textos, ceros, números negativos, núm
 - **Separación en módulos.** El código se dividió en archivos según su responsabilidad, se reemplazaron los identificadores con `ñ` por nombres ASCII (por ejemplo, `tamano_kb`) para no depender de que el compilador acepte caracteres UTF-8 en identificadores, y la compilación se ajustó a las opciones exactas de la pauta.
 - **Validación de parámetros.** Cada dato se vuelve a pedir hasta que sea válido, el mecanismo se acepta por número o por nombre, se limita la cantidad de bloques del disco y se comprueba que los archivos del rango quepan en el disco vacío.
 - **Representación del disco.** Cada bloque registra su tipo y el archivo al que pertenece, los punteros pasaron a ocupar 4 bytes, se agregó el conteo de huecos libres y el mapa del disco, y la asignación contigua distingue la falta de espacio de la falta de un hueco contiguo.
+- **Asignación indexada.** Se incorporaron los bloques índice con punteros de 4 bytes, el esquema enlazado para archivos que no caben en un solo bloque índice y su representación en el mapa del disco.

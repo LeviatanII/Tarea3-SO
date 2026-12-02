@@ -8,6 +8,8 @@ bool disco_crear(Disco *disco, const Config *cfg) {
     disco->bloques_libres = disco->total_bloques;
     disco->bytes_bloque = (uint64_t)cfg->bloque_kb * 1024;
     disco->siguiente = NULL;
+    disco->indice = NULL;
+    disco->punteros_por_indice = disco->bytes_bloque / BYTES_PUNTERO;
 
     // calloc deja todos los bloques libres y sin dueño
     disco->tipo = calloc(disco->total_bloques, sizeof *disco->tipo);
@@ -18,8 +20,14 @@ bool disco_crear(Disco *disco, const Config *cfg) {
         disco->siguiente = malloc(disco->total_bloques * sizeof *disco->siguiente);
     }
 
+    // solo la indexada tiene bloques indice; calloc deja todos sin contenido
+    if (cfg->mecanismo == INDEXADA) {
+        disco->indice = calloc(disco->total_bloques, sizeof *disco->indice);
+    }
+
     if (disco->tipo == NULL || disco->dueno == NULL ||
-        (cfg->mecanismo == ENLAZADA && disco->siguiente == NULL)) {
+        (cfg->mecanismo == ENLAZADA && disco->siguiente == NULL) ||
+        (cfg->mecanismo == INDEXADA && disco->indice == NULL)) {
         disco_destruir(disco);
         return false;
     }
@@ -32,10 +40,27 @@ bool disco_crear(Disco *disco, const Config *cfg) {
     return true;
 }
 
+// Libera el contenido de un bloque indice
+static void liberar_indice(Disco *disco, uint32_t bloque) {
+    if (disco->indice != NULL && disco->indice[bloque] != NULL) {
+        free(disco->indice[bloque]->datos);
+        free(disco->indice[bloque]);
+        disco->indice[bloque] = NULL;
+    }
+}
+
 void disco_destruir(Disco *disco) {
+    // los archivos que siguen en el disco pueden tener bloques indice
+    if (disco->indice != NULL && disco->tipo != NULL) {
+        for (uint32_t i = 0; i < disco->total_bloques; i++) {
+            liberar_indice(disco, i);
+        }
+    }
+    free(disco->indice);
     free(disco->siguiente);
     free(disco->dueno);
     free(disco->tipo);
+    disco->indice = NULL;
     disco->siguiente = NULL;
     disco->dueno = NULL;
     disco->tipo = NULL;
@@ -53,6 +78,7 @@ void disco_liberar(Disco *disco, uint32_t bloque) {
     if (disco->siguiente != NULL) {
         disco->siguiente[bloque] = SIN_BLOQUE;
     }
+    liberar_indice(disco, bloque);
     disco->bloques_libres++;
 }
 
@@ -115,7 +141,11 @@ void disco_mostrar_mapa(const Disco *disco) {
         return;
     }
 
-    puts("          mapa (. libre, letra = archivo dueño del bloque):");
+    if (disco->indice != NULL) {
+        puts("          mapa (. libre, mayuscula = datos, minuscula = bloque indice):");
+    } else {
+        puts("          mapa (. libre, letra = archivo dueño del bloque):");
+    }
     for (uint32_t i = 0; i < disco->total_bloques; i++) {
         if (i % MAPA_ANCHO == 0) {
             printf("%9u ", (unsigned)i);
