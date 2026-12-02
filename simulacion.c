@@ -36,22 +36,6 @@ static int segundos_transcurridos(const Simulacion *s) {
     return (int)(ms / 1000);
 }
 
-// Espera, sin consumir CPU, hasta el segundo indicado o hasta que la simulacion
-// termine. Se llama con el mutex tomado y retorna con el mutex tomado.
-// Retorna true si se llego al segundo indicado y la simulacion sigue activa.
-static bool esperar_hasta(Simulacion *s, int segundo) {
-    struct timespec limite = instante(s, segundo);
-
-    // se repite para tolerar despertares espurios
-    while (!s->terminada) {
-        int rc = pthread_cond_timedwait(&s->cond_fin, &s->mutex, &limite);
-        if (rc == ETIMEDOUT) {
-            break;
-        }
-    }
-    return !s->terminada;
-}
-
 // Marca el fin de la simulacion y despierta a todos los hilos que esperan.
 // Se llama con el mutex tomado. Solo cuenta el primer motivo de termino.
 static void terminar(Simulacion *s, RazonFin razon, int segundo) {
@@ -63,6 +47,32 @@ static void terminar(Simulacion *s, RazonFin razon, int segundo) {
     s->segundo_fin = segundo;
     pthread_cond_broadcast(&s->cond_fin);
 }
+
+// Espera hasta el segundo indicado o hasta que termine la simulacion.
+// Se llama con el mutex tomado y retorna con el mutex tomado.
+// Retorna true si se alcanzo el segundo indicado y la simulacion sigue activa.
+static bool esperar_hasta(Simulacion *s, int segundo) {
+    struct timespec limite = instante(s, segundo);
+
+    // Se repite para tolerar despertares espurios.
+    while (!s->terminada) {
+        int rc = pthread_cond_timedwait(
+            &s->cond_fin, &s->mutex, &limite
+        );
+
+        if (rc == ETIMEDOUT) {
+            break;
+        }
+
+        if (rc != 0) {
+            terminar(s, FIN_ERROR, segundos_transcurridos(s));
+            break;
+        }
+    }
+
+    return !s->terminada;
+}
+
 
 
 // Tabla de archivos
@@ -326,35 +336,59 @@ bool simulacion_iniciar(Simulacion *s, const Config *cfg) {
     }
     s->capacidad = CAPACIDAD_INICIAL;
 
-    // la variable de condicion mide el tiempo con el reloj monotono, que no cambia
-    // si se ajusta la hora del sistema
     pthread_condattr_t atributos;
-    bool ok = pthread_condattr_init(&atributos) == 0;
-    ok = ok && pthread_condattr_setclock(&atributos, CLOCK_MONOTONIC) == 0;
-    ok = ok && pthread_cond_init(&s->cond_fin, &atributos) == 0;
-    pthread_condattr_destroy(&atributos);
 
-    if (!ok) {
-        free(s->archivos);
-        disco_destruir(&s->disco);
-        return false;
-    }
-    if (pthread_mutex_init(&s->mutex, NULL) != 0) {
-        pthread_cond_destroy(&s->cond_fin);
-        free(s->archivos);
-        disco_destruir(&s->disco);
-        return false;
-    }
-    return true;
+if (pthread_condattr_init(&atributos) != 0) {
+    free(s->archivos);
+    disco_destruir(&s->disco);
+    return false;
+}
+
+bool ok = pthread_condattr_setclock(
+    &atributos, CLOCK_MONOTONIC
+) == 0;
+
+if (ok) {
+    ok = pthread_cond_init(&s->cond_fin, &atributos) == 0;
+}
+
+pthread_condattr_destroy(&atributos);
+
+if (!ok) {
+    free(s->archivos);
+    disco_destruir(&s->disco);
+    return false;
+}
+
+if (pthread_mutex_init(&s->mutex, NULL) != 0) {
+    pthread_cond_destroy(&s->cond_fin);
+    free(s->archivos);
+    disco_destruir(&s->disco);
+    return false;
+}
+
+return true;
 }
 
 bool simulacion_ejecutar(Simulacion *s) {
-    // SIGINT se bloquea antes de crear los hilos, asi todos la heredan bloqueada y
-    // solo la recibe el hilo de señales mediante sigwait()
+
+    // Bloquear SIGINT antes de crear los hilos.
     sigset_t senales;
+
     sigemptyset(&senales);
     sigaddset(&senales, SIGINT);
-    pthread_sigmask(SIG_BLOCK, &senales, NULL);
+
+    int rc = pthread_sigmask(
+        SIG_BLOCK, &senales, NULL
+    );
+
+    if (rc != 0) {
+        fprintf(stderr,
+                "Error al bloquear SIGINT: %s\n",
+                strerror(rc));
+
+        return false;
+    }
 
     printf("\nse crea un archivo cada %d s; desde t = %d s se elimina uno cada %d s "
            "y se accede a una posicion cada %d s (Ctrl+C para terminar antes)\n\n",
@@ -450,6 +484,26 @@ void simulacion_mostrar_resumen(const Simulacion *s) {
         printf("  ... y %zu archivos mas\n", s->cantidad - MAX_TABLA);
     }
     disco_mostrar_mapa(&s->disco);
+
+    EstadoHuecos h;
+disco_huecos(&s->disco, &h);
+
+uint32_t ocupados = s->disco.total_bloques - h.libres;
+
+double utilizacion =
+    100.0 * ocupados / s->disco.total_bloques;
+
+printf("utilizacion del disco: %.2f%%\n", utilizacion);
+
+if (h.libres > 0) {
+    double fragmentacion =
+        100.0 * (1.0 - (double)h.mayor_hueco / h.libres);
+
+    printf("fragmentacion externa: %.2f%%\n", fragmentacion);
+} else {
+    puts("fragmentacion externa: no aplica (sin bloques libres)");
+}
+
 }
 
 void simulacion_destruir(Simulacion *s) {
