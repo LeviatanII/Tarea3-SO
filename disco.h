@@ -7,6 +7,9 @@
 
 #include "config.h"
 
+// Bytes que ocupa un puntero a otro bloque dentro del disco
+#define BYTES_PUNTERO 8
+
 typedef struct {
     size_t         total_bloques;   // bloques completos del disco
     size_t         bloques_libres;  // bloques sin asignar

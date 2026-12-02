@@ -3,7 +3,7 @@
 #include "asignacion.h"
 
 int asignar_contiguo(Disco *disco, Archivo *archivo) {
-    uint64_t necesarios = calcular_bloques(archivo->tamano_kb, disco->bytes_bloque);
+    uint64_t necesarios = calcular_bloques((uint64_t)archivo->tamano_kb * 1024, disco->bytes_bloque);
     if (necesarios > disco->bloques_libres) {
         return 0;
     }

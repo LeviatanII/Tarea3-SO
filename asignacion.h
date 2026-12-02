@@ -12,8 +12,12 @@ typedef struct {
     size_t cantidad_bloques;  // bloques que ocupa el archivo
 } Archivo;
 
-// Calcula los bloques necesarios para un archivo, redondeando hacia arriba
-uint64_t calcular_bloques(int tamano_kb, uint64_t bytes_utiles);
+// Calcula los bloques de bytes_utiles necesarios para guardar bytes_archivo,
+// redondeando hacia arriba
+uint64_t calcular_bloques(uint64_t bytes_archivo, uint64_t bytes_utiles);
+
+// Calcula el total de bloques que ocupa un archivo segun el mecanismo
+uint64_t bloques_necesarios(Mecanismo m, uint64_t bytes_archivo, uint64_t bytes_bloque);
 
 // contigua.c
 int asignar_contiguo(Disco *disco, Archivo *archivo);

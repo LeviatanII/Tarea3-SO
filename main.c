@@ -5,27 +5,27 @@
 #include "config.h"
 #include "disco.h"
 
+#define RET_OK 0
+#define RET_ERROR 1
+#define RET_ENTRADA 2
+
 int main(void) {
     Config cfg;
 
     if (!config_leer(&cfg)) {
-        return 1;
+        fputs("\nla entrada termino antes de completar la configuracion\n", stderr);
+        return RET_ENTRADA;
     }
     config_mostrar(&cfg);
 
     if (cfg.mecanismo == INDEXADA) {
-        return 0;
-    }
-
-    if ((uintmax_t)cfg.total_bloques > SIZE_MAX) {
-        fputs("el disco tiene demasiados bloques para representarlo en memoria\n", stderr);
-        return 1;
+        return RET_OK;
     }
 
     Disco disco;
     if (!disco_crear(&disco, &cfg)) {
         fputs("no se pudo reservar memoria para el disco\n", stderr);
-        return 1;
+        return RET_ERROR;
     }
 
     // usa el tamaño maximo para repetir la prueba con los mismos datos
@@ -51,5 +51,5 @@ int main(void) {
     }
 
     disco_destruir(&disco);
-    return 0;
+    return RET_OK;
 }

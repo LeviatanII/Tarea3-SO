@@ -3,9 +3,9 @@
 #include "asignacion.h"
 
 int asignar_enlazado(Disco *disco, Archivo *archivo) {
-    // cada bloque reserva 8 bytes para guardar el indice del siguiente
-    uint64_t bytes_utiles = disco->bytes_bloque - sizeof *disco->siguientes;
-    uint64_t necesarios = calcular_bloques(archivo->tamano_kb, bytes_utiles);
+    // cada bloque reserva BYTES_PUNTERO bytes para guardar el indice del siguiente
+    uint64_t bytes_utiles = disco->bytes_bloque - BYTES_PUNTERO;
+    uint64_t necesarios = calcular_bloques((uint64_t)archivo->tamano_kb * 1024, bytes_utiles);
     if (necesarios > disco->bloques_libres) {
         return 0;
     }

@@ -3,6 +3,9 @@
 
 #include <stdbool.h>
 
+// Cantidad maxima de bloques que se representan en memoria
+#define MAX_BLOQUES 1048576
+
 // Mecanismos de asignacion disponibles
 typedef enum {
     CONTIGUA = 1,
@@ -11,16 +14,16 @@ typedef enum {
 } Mecanismo;
 
 typedef struct {
-    int       disco_mb;    // tamaño del disco
-    int       bloque_kb;   // tamaño de cada bloque
-    Mecanismo mecanismo;   // mecanismo de asignacion
-    int       minimo_kb;   // tamaño minimo de los archivos
-    int       maximo_kb;   // tamaño maximo de los archivos
+    int       disco_mb;      // tamaño del disco
+    int       bloque_kb;     // tamaño de cada bloque
+    Mecanismo mecanismo;     // mecanismo de asignacion
+    int       minimo_kb;     // tamaño minimo de los archivos
+    int       maximo_kb;     // tamaño maximo de los archivos
     long long total_bloques; // bloques completos que caben en el disco
 } Config;
 
-// Pide los parametros por la entrada estandar y los valida
-// Retorna false e informa el error por stderr si algun valor es invalido
+// Pide los parametros por la entrada estandar. Si un valor es invalido,
+// explica el problema y lo vuelve a pedir. Retorna false si la entrada termina.
 bool config_leer(Config *cfg);
 
 // Entrega el nombre de un mecanismo
